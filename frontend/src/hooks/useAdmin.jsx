@@ -12,6 +12,7 @@ const useAdmin = () => {
     userDetails: { token },
   } = useContext(UserDetailContext);
   const [isAdmin, setIsAdmin] = useState(false);
+  const [activeAdmin, setActiveAdmin] = useState(false);
   const [loading, setLoading] = useState(true);
   const [retryTick, setRetryTick] = useState(0);
   const lastCheckedRef = useRef({ email: null });
@@ -53,6 +54,7 @@ const useAdmin = () => {
       try {
         const result = await checkAdmin(user.email, token);
         setIsAdmin(Boolean(result?.isAdmin));
+        setActiveAdmin(Boolean(result?.activeAdmin));
         lastCheckedRef.current = { email: user.email };
         retryCountRef.current = 0;
         setLoading(false);
@@ -91,7 +93,7 @@ const useAdmin = () => {
     };
   }, [isAuthenticated, authLoading, user?.email, token, retryTick]);
 
-  return { isAdmin, loading };
+  return { isAdmin, activeAdmin: isAdmin && activeAdmin, loading };
 };
 
 export default useAdmin;

@@ -21,6 +21,7 @@ const Listing = lazy(() => import("./pages/seo/ListingSeoPage"));
 const Property = lazy(() => import("./pages/seo/PropertySeoPage"));
 const AddProperty = lazy(() => import("./pages/AddProperty"));
 const AdminPanel = lazy(() => import("./pages/AdminPanel"));
+const LeadFinder = lazy(() => import("./pages/LeadFinder"));
 const PropertyReelsAgentsAdmin = lazy(() =>
   import("./pages/PropertyReelsAgentsAdmin")
 );
@@ -197,6 +198,7 @@ export default function App() {
                         </RequireAuth>
                       }
                     />
+                    <Route path="/admin/ai-lead-finder" element={<RequireAuth><LeadFinder /></RequireAuth>} />
                     <Route
                       path="/admin/property-reels-agents"
                       element={

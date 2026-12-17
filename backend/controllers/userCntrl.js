@@ -265,7 +265,7 @@ export const checkAdmin = asyncHandler(async (req, res) => {
 
     const user = await prisma.user.findUnique({
       where: { email },
-      select: { isAdmin: true, role: true },
+      select: { isAdmin: true, role: true, status: true },
     });
 
     if (!user) {
@@ -274,7 +274,7 @@ export const checkAdmin = asyncHandler(async (req, res) => {
         .json({ isAdmin: false, message: "User not found" });
     }
 
-    return res.status(200).json({ isAdmin: isAdminUser(user) });
+    return res.status(200).json({ isAdmin: isAdminUser(user), activeAdmin: isAdminUser(user) && user.status === "ACTIVE" });
   } catch (err) {
     throw new Error(err.message);
   }

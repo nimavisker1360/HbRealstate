@@ -354,7 +354,7 @@ const AdminPanel = () => {
   const [active, setActive] = useState(0);
   const [activeTab, setActiveTab] = useState("bookings");
   const { user, isAuthenticated, isLoading: authLoading } = useAuth0();
-  const { isAdmin, loading: adminLoading } = useAdmin();
+  const { isAdmin, activeAdmin, loading: adminLoading } = useAdmin();
   const {
     userDetails: { token },
   } = useContext(UserDetailContext);
@@ -2465,6 +2465,19 @@ const AdminPanel = () => {
               </div>
             </Group>
           </Paper>
+          {activeAdmin && (
+            <Paper component="button" shadow="sm" p="lg" radius="md"
+              className="text-left cursor-pointer hover:shadow-md transition-shadow"
+              onClick={() => navigate("/admin/ai-lead-finder")}>
+              <Group>
+                <div className="bg-blue-100 text-blue-700 p-3 rounded-full"><MdPersonAdd size={24} /></div>
+                <div>
+                  <Text fw={600}>AI Lead Finder</Text>
+                  <Text size="sm" c="dimmed">{t("finder.subtitle", "Discover and review buyer requests")}</Text>
+                </div>
+              </Group>
+            </Paper>
+          )}
         </div>
 
         {/* Property List Section */}

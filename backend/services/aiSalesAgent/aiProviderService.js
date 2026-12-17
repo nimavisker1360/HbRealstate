@@ -8,7 +8,7 @@ const safeText = (value, fallback = "") => {
   return normalized || fallback;
 };
 
-const getOpenAIClient = () => {
+export const getOpenAIClient = () => {
   if (!process.env.OPENAI_API_KEY) return null;
   if (!openaiClient) {
     openaiClient = new OpenAI({ apiKey: process.env.OPENAI_API_KEY });

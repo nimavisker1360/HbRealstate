@@ -1,0 +1,340 @@
+import { check, config, dayKey, DAY, hash } from "./provider.js";
+import { weights, safeUrl } from "./analysis.js";
+import { allocation, seeds, sources, permittedDomains } from "./templates.js";
+import { randomUUID } from "node:crypto";
+
+const names = {
+  state: "HBDiscoverySettings",
+  queries: "HBSearchQueries",
+  jobs: "HBSearchJobs",
+  results: "HBSearchOpportunities",
+  reviews: "HBOpportunityReviews",
+  inventory: "HBDiscoveryAvailability",
+  partners: "HBBusinessPartners",
+  ai: "HBAIUsage",
+  logs: "HBActivityLogs",
+  rates: "HBDiscoveryRates",
+};
+export function collections(db) {
+  return {
+    ...Object.fromEntries(
+      Object.entries(names).map(([k, v]) => [k, db.collection(v)]),
+    ),
+    db,
+  };
+}
+const initialized = new WeakMap();
+export function init(db) {
+  if (!initialized.has(db))
+    initialized.set(
+      db,
+      setup(collections(db)).catch((e) => {
+        initialized.delete(db);
+        throw e;
+      }),
+    );
+  return initialized.get(db);
+}
+export function defaults(cfg = config()) {
+  const daily = { ...allocation };
+  let remaining = cfg.daily;
+  for (const k of Object.keys(daily)) {
+    daily[k] = Math.min(daily[k], remaining);
+    remaining -= daily[k];
+  }
+  return {
+    allocation: daily,
+    weights,
+    partners: false,
+    domains: ["expat.com", "expatforum.com", "reddit.com", "facebook.com"],
+    sources: Object.keys(sources),
+    retention: 90,
+    budget: 5,
+    aiEnabled: true,
+    pricedModel: cfg.model,
+    inputRate: cfg.model === "gpt-4o-mini" ? 0.15 : 0,
+    outputRate: cfg.model === "gpt-4o-mini" ? 0.6 : 0,
+  };
+}
+async function setup(c) {
+  await Promise.all([
+    ...["jobs", "results", "ai", "reviews", "logs", "partners"].map((k) =>
+      c[k].createIndex({ createdAt: -1 }),
+    ),
+    ...["jobs", "results", "ai"].map((k) =>
+      c[k].createIndex({ status: 1, createdAt: 1 }),
+    ),
+    c.queries.createIndex({ enabled: 1, language: 1 }),
+    c.results.createIndex({ fingerprint: 1 }),
+    c.reviews.createIndex({ result: 1 }),
+    c.rates.createIndex({ expires: 1 }, { expireAfterSeconds: 0 }),
+    c.inventory.createIndex({ expires: 1 }, { expireAfterSeconds: 0 }),
+  ]);
+  await c.state.updateOne(
+    { _id: "pilot" },
+    {
+      $setOnInsert: {
+        settings: defaults(),
+        version: 0,
+        status: "Idle",
+        total: 0,
+      },
+    },
+    { upsert: true },
+  );
+  if (!(await current(c)).seeded) {
+    await c.queries.bulkWrite(
+      seeds.map((q) => ({
+        updateOne: {
+          filter: { _id: q._id },
+          update: { $setOnInsert: q },
+          upsert: true,
+        },
+      })),
+    );
+    await c.state.updateOne({ _id: "pilot" }, { $set: { seeded: true } });
+  }
+  return c;
+}
+export const current = (c) => c.state.findOne({ _id: "pilot" });
+export const log = (c, actor, event, target = null) =>
+  c.logs.insertOne({ createdAt: new Date(), actor, event, target });
+export const statusOf = (s, now = new Date()) =>
+  s.end && now >= s.end && s.status !== "Stopped" ? "Expired" : s.status;
+export function validateSettings(s, cfg) {
+  const number = (v, max = 1000) => Number.isFinite(v) && v >= 0 && v <= max;
+  const entries = (obj, keys) =>
+    Object.fromEntries(
+      Object.keys(keys).map((k) => {
+        check(Number.isInteger(obj?.[k]) && number(obj[k], 100));
+        return [k, obj[k]];
+      }),
+    );
+  const daily = entries(s.allocation, allocation);
+  check(
+    Object.values(daily).reduce((a, b) => a + b, 0) <= cfg.daily,
+    "Allocation exceeds daily limit",
+  );
+  check(
+    Array.isArray(s.sources) &&
+      s.sources.every(
+        (k) => typeof k === "string" && Object.hasOwn(sources, k),
+      ),
+  );
+  check(
+    Array.isArray(s.domains) &&
+      s.domains.length > 0 &&
+      s.domains.length <= 12 &&
+      s.domains.every(
+        (d) =>
+          typeof d === "string" &&
+          /^[a-z0-9.-]{3,90}$/.test(d) &&
+          safeUrl("https://" + d),
+      ),
+  );
+  check(
+    !s.sources.includes("Public") || permittedDomains(s).length,
+    "Add a permitted domain or disable Public",
+  );
+  check(
+    typeof s.partners === "boolean" &&
+      typeof s.aiEnabled === "boolean" &&
+      Number.isInteger(s.retention) &&
+      number(s.retention, 365) &&
+      s.retention >= 1 &&
+      number(s.budget) &&
+      number(s.inputRate) &&
+      number(s.outputRate),
+  );
+  return {
+    weights: entries(s.weights, weights),
+    allocation: daily,
+    domains: s.domains,
+    sources: s.sources,
+    partners: s.partners,
+    retention: s.retention,
+    budget: s.budget,
+    aiEnabled: s.aiEnabled,
+    inputRate: s.inputRate,
+    outputRate: s.outputRate,
+    pricedModel: cfg.model,
+  };
+}
+export async function transition(
+  c,
+  action,
+  cfg = config(),
+  now = new Date(),
+  actor,
+) {
+  const from = {
+    start: ["Idle"],
+    pause: ["Running"],
+    resume: ["Paused"],
+    stop: ["Running", "Paused"],
+  }[action];
+  check(Array.isArray(from));
+  const update = {
+    status: {
+      start: "Running",
+      pause: "Paused",
+      resume: "Running",
+      stop: "Stopped",
+    }[action],
+  };
+  if (action === "start") {
+    check(
+      cfg.enabled && cfg.total && cfg.monthly,
+      "SerpApi is disabled or limits are zero",
+    );
+    Object.assign(update, {
+      start: now,
+      end: new Date(+now + cfg.days * DAY),
+      cap: cfg.total,
+      aiCap: cfg.days * 20,
+      startedBy: actor,
+    });
+  }
+  const result = await c.state.updateOne(
+    {
+      _id: "pilot",
+      status: { $in: from },
+      ...(action === "start" ? {} : { end: { $gt: now } }),
+    },
+    { $set: update },
+  );
+  check(result.modifiedCount, "Pilot state changed or expired", 409);
+}
+export async function limit(c, actor, max = 90) {
+  const id = hash(actor + ":" + Math.floor(Date.now() / 60000));
+  const r = await c.rates.findOneAndUpdate(
+    { _id: id },
+    {
+      $inc: { n: 1 },
+      $setOnInsert: { expires: new Date(Date.now() + 120000) },
+    },
+    { upsert: true, returnDocument: "after" },
+  );
+  check(r.n <= max, "Rate limit reached", 429);
+}
+export async function locked(c, run) {
+  const owner = randomUUID();
+  const lease = await c.state.findOneAndUpdate(
+    { _id: "pilot", $or: [{ owner: null }, { until: { $lt: new Date() } }] },
+    { $set: { owner, until: new Date(Date.now() + 90000) } },
+    { returnDocument: "after" },
+  );
+  check(lease, "Another discovery job is running", 409);
+  try {
+    return await run(owner);
+  } finally {
+    await c.state.updateOne(
+      { _id: "pilot", owner },
+      { $unset: { owner: 1, until: 1 } },
+    );
+  }
+}
+const lt = (path, n) => ({ $lt: [{ $ifNull: ["$" + path, 0] }, n] });
+export const active = (owner, now) => ({
+  _id: "pilot",
+  owner,
+  until: { $gt: now },
+  status: "Running",
+  end: { $gt: now },
+});
+export async function reserveSearch(
+  c,
+  owner,
+  key,
+  cfg,
+  account,
+  now = new Date(),
+) {
+  const day = dayKey(now),
+    month = day.slice(0, 7);
+  const d = "days." + day,
+    m = "months." + month,
+    slot = "reserved." + key;
+  check(
+    cfg.enabled && account.remaining > 0,
+    "Search disabled or provider credits exhausted",
+    409,
+  );
+  // Keep a conservative local balance even if the provider reports stale usage.
+  const cycle = hash(account.renewal || "unreported");
+  const balance = "balance." + cycle;
+  const remaining = {
+    $min: [account.remaining, { $ifNull: ["$" + balance, account.remaining] }],
+  };
+  const s = await c.state.findOneAndUpdate(
+    {
+      ...active(owner, now),
+      [slot]: { $exists: false },
+      total: { $lt: cfg.total },
+      $expr: {
+        $and: [
+          lt(d, cfg.daily),
+          lt(m, cfg.monthly),
+          { $lt: ["$total", "$cap"] },
+          { $gt: [remaining, 0] },
+        ],
+      },
+    },
+    [
+      {
+        $set: {
+          [d]: { $add: [{ $ifNull: ["$" + d, 0] }, 1] },
+          [m]: { $add: [{ $ifNull: ["$" + m, 0] }, 1] },
+          total: { $add: ["$total", 1] },
+          [slot]: true,
+          [balance]: { $subtract: [remaining, 1] },
+          estimatedRemaining: { $subtract: [remaining, 1] },
+        },
+      },
+    ],
+    { returnDocument: "after" },
+  );
+  check(s, "Quota reached, duplicate request or inactive pilot", 409);
+}
+export async function reserveAI(c, owner, settings, amount, now = new Date()) {
+  const day = dayKey(now),
+    cost = "cost." + day.slice(0, 7),
+    n = "candidates." + day;
+  const result = await c.state.updateOne(
+    {
+      ...active(owner, now),
+      "settings.aiEnabled": true,
+      $expr: {
+        $and: [
+          lt(n, 20),
+          lt("aiTotal", "$aiCap"),
+          {
+            $lte: [
+              { $add: [{ $ifNull: ["$" + cost, 0] }, amount] },
+              { $multiply: ["$settings.budget", 1e9] },
+            ],
+          },
+        ],
+      },
+    },
+    { $inc: { [cost]: amount, [n]: 1, aiTotal: 1 } },
+  );
+  return result.modifiedCount ? cost : null;
+}
+export async function cleanup(c, days) {
+  const createdAt = { $lt: new Date(Date.now() - days * DAY) };
+  const ids = await c.results.distinct("_id", { createdAt });
+  await Promise.all(
+    ["jobs", "partners", "ai", "logs", "results", "reviews"].map((k) =>
+      c[k].deleteMany(
+        k === "reviews"
+          ? { $or: [{ createdAt }, { result: { $in: ids } }] }
+          : { createdAt },
+      ),
+    ),
+  );
+  await c.state.updateOne(
+    { _id: "pilot" },
+    { $set: { lastCleanup: dayKey() } },
+  );
+}
