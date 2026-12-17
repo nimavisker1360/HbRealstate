@@ -17,18 +17,13 @@ import { PRIMARY_CONTACT_PHONE } from "../constant/data";
 import logo from "../assets/logo.png";
 import CurrencyContext from "../context/CurrencyContext";
 import { LOGIN_MODAL_REQUEST_EVENT } from "../utils/loginPrompt";
-import { LIVE_STREAM_REQUEST_EVENT } from "../utils/liveStream";
 import {
   buildCurrentReturnTo,
   consumePostLoginResume,
   getPostLoginResume,
   savePostLoginResume,
 } from "../utils/postLoginResume";
-import { getLiveSsoToken, getLiveToken } from "../utils/api";
-
-// Users in this list skip the live app's "/reels" landing and are sent to the
-// live app root instead when they click "Watch Reels".
-const SKIP_REELS_EMAILS = ["f4rz4mkaram@gmail.com"];
+import { getLiveSsoToken } from "../utils/api";
 
 const Header = () => {
   const { t } = useTranslation();
@@ -38,7 +33,6 @@ const Header = () => {
   const [contactModalOpen, setContactModalOpen] = useState(false);
   const [profileModalOpen, setProfileModalOpen] = useState(false);
   const [searchOverlayOpen, setSearchOverlayOpen] = useState(false);
-  const [pendingLiveLogin, setPendingLiveLogin] = useState(false);
   const [liveRedirecting, setLiveRedirecting] = useState(false);
   const headerRef = useRef(null);
   const { currencies, selectedCurrency, setSelectedCurrency } =
@@ -110,24 +104,6 @@ const Header = () => {
     openLoginRoute();
   };
 
-  const shouldSkipReels = useCallback(() => {
-    const email = (user?.email || "").trim().toLowerCase();
-    return email !== "" && SKIP_REELS_EMAILS.includes(email);
-  }, [user?.email]);
-
-  const buildLiveRedirectUrl = useCallback(
-    (token) => {
-      const url = new URL(liveAppUrl);
-      url.searchParams.set("token", token);
-      if (shouldSkipReels()) {
-        // Tell the live app to land on its root ("/") instead of "/reels".
-        url.searchParams.set("skipReels", "1");
-      }
-      return url.toString();
-    },
-    [liveAppUrl, shouldSkipReels]
-  );
-
   const getLiveCallbackUrl = useCallback(() => {
     const callbackValue = new URLSearchParams(location.search || "").get(
       "callbackUrl"
@@ -168,42 +144,6 @@ const Header = () => {
     return claims?.__raw || null;
   }, [getAccessTokenSilently, getIdTokenClaims]);
 
-  const startLiveLoginFlow = useCallback(() => {
-    const returnTo = buildCurrentReturnTo();
-    savePostLoginResume({
-      type: "live-stream",
-      targetUrl: liveAppUrl,
-      returnTo,
-    });
-    setPendingLiveLogin(true);
-    setLoginModalOpen(true);
-  }, [liveAppUrl]);
-
-  const redirectToLiveWithToken = useCallback(async () => {
-    setLiveRedirecting(true);
-    try {
-      const auth0Token = await getFreshIdToken();
-      if (!auth0Token) {
-        startLiveLoginFlow();
-        return;
-      }
-
-      const response = await getLiveToken(auth0Token);
-      if (response?.token) {
-        window.location.assign(buildLiveRedirectUrl(response.token));
-      }
-    } catch (error) {
-      if (error?.response?.status === 401) {
-        startLiveLoginFlow();
-        return;
-      }
-
-      console.error("Failed to create live stream token:", error);
-    } finally {
-      setLiveRedirecting(false);
-    }
-  }, [buildLiveRedirectUrl, getFreshIdToken, startLiveLoginFlow]);
-
   const redirectToLiveCallback = useCallback(
     async (callbackUrl) => {
       if (liveRedirecting) return;
@@ -231,28 +171,7 @@ const Header = () => {
     [getFreshIdToken, liveRedirecting]
   );
 
-  const handleLiveClick = useCallback(async () => {
-    if (isLoading || liveRedirecting) return;
-
-    if (!isAuthenticated) {
-      startLiveLoginFlow();
-      return;
-    }
-
-    await redirectToLiveWithToken();
-  }, [
-    isLoading,
-    liveRedirecting,
-    isAuthenticated,
-    startLiveLoginFlow,
-    redirectToLiveWithToken,
-  ]);
-
   const handleLoginModalClose = () => {
-    if (pendingLiveLogin) {
-      consumePostLoginResume("live-stream");
-      setPendingLiveLogin(false);
-    }
     consumePostLoginResume("login");
     setLoginModalOpen(false);
     navigateAwayFromLoginRoute();
@@ -354,15 +273,6 @@ const Header = () => {
   }, [isAuthenticated, loginModalOpen]);
 
   useEffect(() => {
-    if (isLoading || !isAuthenticated) return;
-
-    const resumeState = consumePostLoginResume("live-stream");
-    if (resumeState?.targetUrl) {
-      redirectToLiveWithToken();
-    }
-  }, [isAuthenticated, isLoading, redirectToLiveWithToken]);
-
-  useEffect(() => {
     const handleLoginModalRequest = () => {
       if (!isAuthenticated) {
         openLoginRoute();
@@ -381,21 +291,6 @@ const Header = () => {
       );
     };
   }, [isAuthenticated, openLoginRoute]);
-
-  useEffect(() => {
-    const handleLiveStreamRequest = () => {
-      handleLiveClick();
-    };
-
-    window.addEventListener(LIVE_STREAM_REQUEST_EVENT, handleLiveStreamRequest);
-
-    return () => {
-      window.removeEventListener(
-        LIVE_STREAM_REQUEST_EVENT,
-        handleLiveStreamRequest
-      );
-    };
-  }, [handleLiveClick]);
 
   useEffect(() => {
     const headerEl = headerRef.current;
@@ -440,18 +335,6 @@ const Header = () => {
               />
             </Link>
             <div className="flex items-center gap-2 sm:gap-3">
-              <button
-                onClick={handleLiveClick}
-                className="hidden h-10 items-center justify-center gap-2 whitespace-nowrap rounded-md bg-[#e5bd58] px-3 text-sm font-extrabold text-black shadow-[0_8px_20px_rgba(229,189,88,0.2)] transition hover:bg-[#f0cf79] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#e5bd58] focus-visible:ring-offset-2 focus-visible:ring-offset-white disabled:cursor-wait disabled:opacity-70 md:inline-flex"
-                type="button"
-                disabled={isLoading || liveRedirecting}
-              >
-                <span className="relative flex size-2.5 shrink-0" aria-hidden="true">
-                  <span className="absolute inline-flex size-full animate-ping rounded-full bg-red-500 opacity-70" />
-                  <span className="relative inline-flex size-2.5 rounded-full bg-red-600 shadow-[0_0_10px_rgba(220,38,38,0.85)]" />
-                </span>
-                {t("reels.watch", { defaultValue: "Watch Reels" })}
-              </button>
               <div className="hidden sm:flex items-center gap-2 border border-secondaryRed/80 px-3 py-1 text-sm text-gray-800">
                 {currencies.map((currency) => (
                   <button
@@ -522,18 +405,6 @@ const Header = () => {
         <div className="max-w-[1440px] mx-auto px-4 sm:px-6 lg:px-12">
           <div className="flex items-center justify-between gap-4 py-2">
             <div className="flex-1">
-              <button
-                onClick={handleLiveClick}
-                className="inline-flex h-10 items-center justify-center gap-2 whitespace-nowrap rounded-md bg-[#e5bd58] px-3 text-sm font-extrabold text-black shadow-[0_8px_20px_rgba(229,189,88,0.2)] transition hover:bg-[#f0cf79] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#e5bd58] focus-visible:ring-offset-2 focus-visible:ring-offset-white disabled:cursor-wait disabled:opacity-70 md:hidden"
-                type="button"
-                disabled={isLoading || liveRedirecting}
-              >
-                <span className="relative flex size-2.5 shrink-0" aria-hidden="true">
-                  <span className="absolute inline-flex size-full animate-ping rounded-full bg-red-500 opacity-70" />
-                  <span className="relative inline-flex size-2.5 rounded-full bg-red-600 shadow-[0_0_10px_rgba(220,38,38,0.85)]" />
-                </span>
-                {t("reels.watch", { defaultValue: "Watch Reels" })}
-              </button>
               {/* Desktop Navbar */}
               <Navbar
                 containerStyles="hidden lg:flex items-center gap-6 text-[13px] font-semibold"

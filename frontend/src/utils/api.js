@@ -795,18 +795,6 @@ export const trackVideoEvent = async (data) => {
   return response.data;
 };
 
-export const getLiveToken = async (token) => {
-  const response = await api.get("/live/token", {
-    headers: token
-      ? {
-          Authorization: `Bearer ${token}`,
-        }
-      : undefined,
-    timeout: 10000,
-  });
-  return response.data;
-};
-
 export const getLiveSsoToken = async (token) => {
   const response = await api.get("/live/sso-token", {
     headers: token
