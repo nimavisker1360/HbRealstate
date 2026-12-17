@@ -21,6 +21,7 @@ import {
   nextStage,
   enabled,
   modelFor,
+  resolveModels,
   ceiling,
 } from "./hybrid.js";
 import { candidate, similar, sanitize, safeUrl } from "./analysis.js";
@@ -169,6 +170,7 @@ export async function batch(
   includeSearch = true,
 ) {
   const s = await current(c);
+  cfg = resolveModels(cfg, s.settings);
   check(statusOf(s) === "Running", "Pilot inactive", 409);
   let searches = 0,
     classified = 0,

@@ -7,9 +7,13 @@ const modes = {
   advanced: "Advanced only",
   disabled: "Disable AI",
 };
+const choices = {
+  screening: { id: "gpt-6-luna", brand: "GPT-6 Luna" },
+  advanced: { id: "gpt-6.3-astra", brand: "GPT-6.3 Astra" },
+};
 const names = {
-  screening: "Initial screening",
-  advanced: "Advanced intelligence",
+  screening: "Initial Screening",
+  advanced: "Advanced Intelligence",
   legacy: "Previous analysis",
 };
 
@@ -30,6 +34,18 @@ export function Controls({ settings: s, set, cfg }) {
             set({ ...s, mode, aiEnabled: mode !== "disabled" })
           }
         />
+        {Object.entries(choices).map(([stage, { id, brand }]) => (
+          <Field
+            key={stage}
+            name={names[stage]}
+            value={s[stage + "Model"] ?? ""}
+            options={[
+              { value: "", label: tr("Server default") },
+              { value: id, label: brand },
+            ]}
+            onChange={(value) => set({ ...s, [stage + "Model"]: value })}
+          />
+        ))}
         {[
           ["threshold", "Advanced threshold", 50, 100],
           ["screeningLimit", "Daily screenings", 0, cfg.screeningLimit],
@@ -116,7 +132,11 @@ export function HybridPanel({ data, send, showDetails }) {
           return (
             <section key={stage}>
               <div className="lf-row lf-top">
-                <strong>{tr(names[stage])}</strong>
+                <strong>
+                  {model.model === choices[stage].id &&
+                    choices[stage].brand + " — "}
+                  {tr(names[stage])}
+                </strong>
                 <Tag
                   value={
                     !model.maximum
@@ -131,18 +151,23 @@ export function HybridPanel({ data, send, showDetails }) {
               </div>
               <h3>{model.model}</h3>
               <strong>
-                {model.used} / {model.limit} · {tr("Today")} ·{" "}
-                {money(t.amount / 1e9)} {tr("this month")}
+                {model.used} · {tr("Today")} · {money(t.amount / 1e9)}{" "}
+                {tr("this month")}
               </strong>
+              <small>
+                {tr("Stage quota")} · {model.quotaUsed} / {model.limit}
+              </small>
               <progress
                 max={model.limit || 1}
-                value={model.used}
+                value={model.quotaUsed}
                 aria-label={tr(names[stage])}
               />
               <Facts
                 data={{
-                  lastChecked: fmtDate(status?.checkedAt),
-                  lastSuccess: fmtDate(model.lastSuccess),
+                  metadataChecked: fmtDate(status?.checkedAt),
+                  lastInference: model.lastSuccess
+                    ? fmtDate(model.lastSuccess)
+                    : tr("Not verified"),
                   maximumPerCall: money(model.maximum),
                   remainingToday:
                     model.enabled && status?.available !== false
@@ -164,7 +189,8 @@ export function HybridPanel({ data, send, showDetails }) {
                 <small>
                   {tr("USD per million tokens")} · {tr("Input")}{" "}
                   {model.pricing.input} · {tr("Cached")} {model.pricing.cached}{" "}
-                  · {tr("Output")} {model.pricing.output}
+                  · {tr("Output")} {model.pricing.output} · {tr("Write")} (30m /
+                  12h) {model.pricing.write} / {model.pricing.longWrite}
                 </small>
               )}
             </section>
@@ -240,7 +266,9 @@ export function BuyerAnalysis({ item: o, data, send }) {
               ?.slice()
               .reverse()
               .find((e) => e.stage === stage)?.model ||
-              data.usage.models.find((m) => m.stage === stage)?.model}
+              (o[stage]
+                ? tr("Unknown")
+                : data.usage.models.find((m) => m.stage === stage)?.model)}
           </summary>
           {o[stage] ? <Facts data={o[stage]} /> : <p>{tr("Not analyzed")}</p>}
         </details>

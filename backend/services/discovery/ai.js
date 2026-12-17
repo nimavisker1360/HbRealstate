@@ -5,6 +5,8 @@ import { candidate, filter } from "./analysis.js";
 import { payloadFor, parseOutput } from "./classification.js";
 import {
   ceiling,
+  rates,
+  resolveModels,
   policy,
   enabled,
   eligible,
@@ -95,26 +97,37 @@ export function attemptKey(o, stage, model) {
   return hash(JSON.stringify([model, stage, o.fingerprint, requirements]));
 }
 async function complete(payload) {
-  return payload.text
-    ? request("responses", payload, 20000)
-    : request("chat/completions", payload, 10500);
+  return request(
+    "responses",
+    payload,
+    payload.reasoning.effort === "none" ? 10500 : 20000,
+  );
 }
-function responseText(res, stage) {
-  if (stage === "screening") {
-    const choice = res.choices?.[0];
-    check(
-      !choice?.message?.refusal &&
-        (!choice?.finish_reason || choice.finish_reason === "stop"),
-    );
-    return choice.message.content;
-  }
-  check(res.status === "completed");
-  return res.output
+export function verifyResponseModel(res, model) {
+  const id = res?.model;
+  check(
+    id === model ||
+      (typeof id === "string" &&
+        id.startsWith(model + "-") &&
+        /^\d{4}-\d\d-\d\d$/.test(id.slice(model.length + 1))),
+    "Unexpected response model",
+  );
+}
+export function responseText(res) {
+  check(
+    res.status === "completed" && Array.isArray(res.output),
+    "Incomplete response",
+  );
+  const content = res.output
     .filter((x) => x.type === "message")
-    .flatMap((m) => m.content)
-    .filter((x) => x.type === "output_text")
-    .map((x) => x.text)
-    .join("");
+    .flatMap((m) => m.content);
+  check(
+    content.length === 1 &&
+      content[0]?.type === "output_text" &&
+      typeof content[0].text === "string",
+    "Missing or refused classification",
+  );
+  return content[0].text;
 }
 
 export async function analyze(
@@ -126,6 +139,7 @@ export async function analyze(
   send = complete,
   stage = "screening",
 ) {
+  cfg = resolveModels(cfg, s);
   const p = policy(s, cfg),
     model = modelFor(cfg, stage);
   if (
@@ -170,6 +184,7 @@ export async function analyze(
     stage,
     createdAt,
     status: "Reserved",
+    pricing: rates[model],
     amount: reserved,
     reserved,
   });
@@ -181,6 +196,7 @@ export async function analyze(
   try {
     check(await c.state.findOne(active(owner, new Date())), "Pilot halted");
     const res = await send(payload);
+    verifyResponseModel(res, model);
     const tokens = usageFor(model, res.usage);
     cost = tokens.amount;
     await c.state.updateOne(
@@ -190,10 +206,10 @@ export async function analyze(
     reported = true;
     await c.ai.updateOne(
       { _id: insertedId },
-      { $set: { ...tokens, reported } },
+      { $set: { ...tokens, reported, resolvedModel: res.model } },
     );
     check(cost <= reserved, "Unexpected request cost");
-    const { output, analysis } = parseOutput(responseText(res, stage), stage);
+    const { output, analysis } = parseOutput(responseText(res), stage);
     const ranking = [];
     if (stage === "advanced") {
       for (const ref of output.suitableOptions) {
@@ -202,7 +218,14 @@ export async function analyze(
         ranking.push(optionKey(item));
       }
     }
-    const event = { stage, model, createdAt, amount: cost, output };
+    const event = {
+      stage,
+      model,
+      pricing: rates[model],
+      createdAt,
+      amount: cost,
+      output,
+    };
     const patch = {
       rankingKeys: ranking,
       analysis,

@@ -2,7 +2,7 @@
 
 ## نسخهٔ ترکیبی
 
-[گزارش پیاده‌سازی، تنظیمات و آزمون‌های Hybrid AI](HYBRID_BUYER_DISCOVERY_FA.md) شامل نتیجهٔ بررسی خواندنی دو مدل است. سرویس کشف خریدار مستقیماً به API رسمی متصل می‌شود و از تنظیمات مدل چت‌بات استفاده نمی‌کند. برای gpt-4o-mini تاریخ توقف ۱۴ ژانویهٔ ۲۰۲۷ اعلام شده است. هیچ مدل دیگری خودکار جایگزین نمی‌شود.
+[گزارش مهاجرت به Luna و Astra](LUNA_MIGRATION_FA.md) شامل تعرفه‌ها، آزمون‌ها و تنظیمات فعلی است. هر دو مرحله از Responses API استفاده می‌کنند و تنظیمات چت‌بات مستقل است. [گزارش قبلی](HYBRID_BUYER_DISCOVERY_FA.md) روند پیاده‌سازی اولیه را ثبت کرده است.
 
 ## وضعیت تحویل اولیه
 
@@ -24,7 +24,7 @@
 | SERPAPI_DAILY_LIMIT و SERPAPI_MONTHLY_LIMIT | پیش‌فرض ۷ و ۲۴۰ |
 | HB_PILOT_DAYS | پیش‌فرض و حداکثر ۱۴ روز |
 | OPENAI_API_KEY و HB_AI_ENABLED | کلید سرور و true برای تحلیل اختیاری |
-| HB_AI_SCREENING_MODEL و HB_AI_MODEL | مدل غربالگری ابتدا از متغیر جدید و سپس از HB_AI_MODEL خوانده می‌شود. پیش‌فرض gpt-4o-mini است. |
+| HB_AI_SCREENING_MODEL | پیش‌فرض gpt-6-luna است. متغیر قدیمی HB_AI_MODEL را حذف کنید. انتخاب صریح مدیر برای هر مرحله بر پیش‌فرض سرور اولویت دارد. |
 | HB_AI_ADVANCED_MODEL و HB_AI_MODE | پیش‌فرض gpt-6.3-astra و hybrid |
 | HB_AI_ADVANCED_THRESHOLD | آستانهٔ ارجاع پیش‌فرض ۷۵ |
 | HB_AI_DAILY_SCREENING_LIMIT و HB_AI_DAILY_ADVANCED_LIMIT | سقف روزانهٔ ۲۰ و ۵ درخواست |

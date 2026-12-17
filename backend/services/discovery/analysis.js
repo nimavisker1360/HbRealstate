@@ -165,6 +165,15 @@ export function filter(text) {
     )
   )
     return "UNRELATED";
+  // A first-person buyer claim can still be a broker sourcing for a client.
+  // Require both signals to avoid rejecting a buyer seeking a consultant.
+  if (
+    /my client|musterim|مشتری ام|عندي عميل|для клиента|mein kunde/.test(t) &&
+    /split (?:the )?commission|komisyonu .*paylas|کمیسیون را نصف|نتقاسم العمولة|комиссию делим|teilen .*provision/.test(
+      t,
+    )
+  )
+    return "REAL_ESTATE_AGENT";
   if (/دنبال مشاور املاک|به دنبال مشاور/.test(t)) return null;
   if (
     /our agency offers|i am a real estate agent|emlak ofisimiz|contact our agents|our latest listings|^مشاور املاک هستم|نحن وكالة عقارية|наше агентство|unser maklerburo|guaranteed returns.*(?:call|dm|contact)/.test(

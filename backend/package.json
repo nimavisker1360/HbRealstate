@@ -7,7 +7,8 @@
   "type": "module",
   "main": "index.js",
   "scripts": {
-    "test": "node --test tests/discovery.test.js tests/hybrid.test.js",
+    "test": "node --test tests/discovery.test.js tests/hybrid.test.js tests/evaluation.test.js",
+    "evaluate:buyers": "node scripts/evaluateBuyers.js",
     "start": "nodemon index.js",
     "postinstall": "prisma generate",
     "seed:market-history": "node scripts/seedMarketTrendHistory.js"

@@ -42,6 +42,7 @@ import {
 } from "../services/discovery/matching.js";
 import { batch, runSearch, storeResults } from "../services/discovery/jobs.js";
 import { schemaFor } from "../services/discovery/classification.js";
+import { ceiling } from "../services/discovery/hybrid.js";
 import { analyze } from "../services/discovery/ai.js";
 import { review } from "../services/discovery/review.js";
 import { dashboard } from "../services/discovery/dashboard.js";
@@ -237,8 +238,8 @@ test("structured buyer classification, usage reconciliation and score", async ()
       async (payload) => {
         assert.doesNotMatch(JSON.stringify(payload), /555|facebook.com/);
         return {
-          choices: [{ message: { content: JSON.stringify(mockScreen) } }],
-          usage: { prompt_tokens: 100, completion_tokens: 50 },
+          ...responsesResult(mockScreen),
+          usage: { input_tokens: 100, output_tokens: 50 },
         };
       },
     );
@@ -247,7 +248,8 @@ test("structured buyer classification, usage reconciliation and score", async ()
   const o = await c.results.findOne();
   assert.equal(evaluate(o).score, 70);
   assert.equal(o.status, "Pending");
-  assert.equal((await c.ai.findOne()).amount, 45000);
+  assert.equal((await c.ai.findOne()).amount, 35000);
+  assert.equal((await c.ai.findOne()).pricing.input, 0.1);
   assert.throws(() => validateAnalysis({ ...analysis, confidence: 105 }));
   assert.throws(() => validateAnalysis({ ...analysis, extra: true }));
 });
@@ -710,12 +712,12 @@ test("active admin API from activation through search, AI, history and pause wit
       return Response.json({ total_searches_left: 8, api_key: "hidden" });
     if (path === "/search.json")
       return Response.json({ organic_results: [post] });
-    if (path === "/v1/models/gpt-4o-mini")
-      return Response.json({ id: "gpt-4o-mini" });
-    if (path === "/v1/chat/completions")
+    if (path === "/v1/models/gpt-6-luna")
+      return Response.json({ id: "gpt-6-luna" });
+    if (path === "/v1/responses")
       return Response.json({
-        choices: [{ message: { content: JSON.stringify(mockScreen) } }],
-        usage: { prompt_tokens: 1340, completion_tokens: 200 },
+        ...responsesResult(mockScreen),
+        usage: { input_tokens: 1340, output_tokens: 200 },
       });
     throw Error("Unexpected provider");
   };
@@ -739,8 +741,8 @@ test("active admin API from activation through search, AI, history and pause wit
     assert.deepEqual(calls, [
       "/account.json",
       "/search.json",
-      "/v1/models/gpt-4o-mini",
-      "/v1/chat/completions",
+      "/v1/models/gpt-6-luna",
+      "/v1/responses",
     ]);
   } finally {
     global.fetch = real;
@@ -838,6 +840,7 @@ const deepReply = {
   responseDraft: "When do you plan to move?",
 };
 const responsesResult = (output = deepReply) => ({
+  model: output.suitableOptions ? cfg.advancedModel : cfg.model,
   status: "completed",
   output: [
     {
@@ -867,18 +870,20 @@ test("hybrid integration ranks pending candidates and preserves both outputs and
       return Response.json({ id: path.split("/").pop() });
     const body = JSON.parse(options.body);
     assert.equal(body.store, false);
-    if (path === "/v1/chat/completions") {
-      assert.equal(body.response_format.json_schema.strict, true);
-      const score = body.messages[1].content.includes("villa") ? 92 : 80;
-      return Response.json({
-        choices: [
-          { message: { content: JSON.stringify({ ...mockScreen, score }) } },
-        ],
-        usage: { prompt_tokens: 550, completion_tokens: 200 },
-      });
-    }
     assert.equal(path, "/v1/responses");
     assert.equal(body.text.format.strict, true);
+    assert.equal(body.text.format.type, "json_schema");
+    assert.equal(body.service_tier, "default");
+    assert.ok(!body.messages && !body.response_format);
+    if (body.model === "gpt-6-luna") {
+      assert.equal(body.reasoning.effort, "none");
+      assert.equal(body.max_output_tokens, 1000);
+      const score = body.input.includes("villa") ? 92 : 80;
+      return Response.json({
+        ...responsesResult({ ...mockScreen, score }),
+        usage: { input_tokens: 550, output_tokens: 200 },
+      });
+    }
     assert.equal(body.model, "gpt-6.3-astra");
     assert.equal(body.reasoning.effort, "low");
     assert.match(body.input, /villa/);
@@ -908,7 +913,7 @@ test("hybrid integration ranks pending candidates and preserves both outputs and
       );
     assert.equal((await run()).classified, 3);
     assert.equal((await run()).classified, 0);
-    assert.equal(calls.filter((p) => p === "/v1/responses").length, 1);
+    assert.equal(calls.filter((p) => p === "/v1/responses").length, 3);
     const d = await dashboard(c);
     assert.equal(d.metrics.pendingAdvanced, 1);
     assert.ok(d.results.every((x) => !x.history && !x.advanced));
@@ -1243,9 +1248,137 @@ test("active admin can check both models and read details while idle, but never 
     const state = await current(c);
     assert.equal(state.status, "Idle");
     assert.equal(state.settings.threshold, 82);
+    await c.state.updateOne(
+      { _id: "pilot" },
+      { $set: { "settings.unrelated": 42 } },
+    );
+    const saved = {
+      screeningModel: "gpt-6-luna",
+      advancedModel: "gpt-6.3-astra",
+    };
+    assert.equal(
+      (
+        await action("settings", {
+          version: state.version,
+          settings: { screeningModel: "gpt-4o-mini" },
+        })
+      ).status,
+      400,
+    );
+    assert.equal(
+      (
+        await action("settings", {
+          version: state.version,
+          settings: { ...saved, unrelated: 0 },
+        })
+      ).status,
+      200,
+    );
+    assert.deepEqual((await current(c)).settings, {
+      ...state.settings,
+      ...saved,
+      unrelated: 42,
+    });
+    assert.equal(
+      (await action("settings", { version: state.version, settings: saved }))
+        .status,
+      409,
+    );
     assert.deepEqual(calls, ["GET", "GET"]);
   } finally {
     http.close();
     global.fetch = real;
   }
+});
+test("old usage retains its price, monthly debit and daily quota independently of Luna", async () => {
+  const c = await init(client.db("historical"));
+  const createdAt = new Date(),
+    day = dayKey(createdAt);
+  const old = {
+    model: "gpt-4o-mini",
+    input: 100,
+    output: 50,
+    amount: 45000,
+    createdAt,
+    reported: true,
+  };
+  await c.ai.insertOne(old);
+  await c.state.updateOne(
+    { _id: "pilot" },
+    {
+      $set: {
+        ["candidates." + day]: 1,
+        ["cost." + day.slice(0, 7)]: 45000,
+        "models.screening": { model: old.model, available: true },
+        "lastSuccess.screening": { model: old.model, at: createdAt },
+      },
+    },
+  );
+  const { usage } = await dashboard(c);
+  const luna = usage.models[0];
+  assert.equal(luna.model, "gpt-6-luna");
+  assert.equal(luna.quotaUsed, 1);
+  assert.equal(luna.used, 0);
+  assert.equal(luna.totals.amount, 0);
+  assert.equal(luna.status, null);
+  assert.equal(luna.lastSuccess, null);
+  assert.equal(usage.reported, 0.000045);
+  assert.equal(usage.monthlyCost, 0.000045);
+  assert.deepEqual(await c.ai.findOne(), old);
+});
+
+test("unavailable Luna leaves unscreened posts queued without fallback", async () => {
+  const c = await pilot();
+  const real = global.fetch;
+  const calls = [];
+  global.fetch = async (url, options) => {
+    calls.push([url, options.method]);
+    return Response.json({}, { status: 403 });
+  };
+  try {
+    await c.results.insertOne({ ...result });
+    await locked(c, (owner) =>
+      batch(c, owner, cfg, "tester", Date.now() + 48000, false),
+    );
+    const d = await dashboard(c);
+    assert.equal(d.results[0].queue, "screening");
+    assert.equal(d.usage.models[0].status.available, false);
+    assert.equal(d.ai.length, 0);
+    assert.deepEqual(calls, [
+      ["https://api.openai.com/v1/models/gpt-6-luna", "GET"],
+    ]);
+  } finally {
+    global.fetch = real;
+  }
+});
+
+test("only one concurrent Luna reservation fits the final monthly balance", async () => {
+  const c = await pilot();
+  const now = new Date();
+  const month = dayKey(now).slice(0, 7);
+  const remaining = ceiling(cfg, "screening");
+  await c.state.updateOne(
+    { _id: "pilot" },
+    { $set: { ["cost." + month]: 5e9 - remaining } },
+  );
+  await locked(c, async (owner) => {
+    const stages = ["advanced", ...Array(10).fill("screening")];
+    const outcomes = await Promise.all(
+      stages.map((stage) =>
+        reserveAI(
+          c,
+          owner,
+          settings,
+          ceiling(cfg, stage),
+          now,
+          stage,
+          undefined,
+          cfg,
+        ),
+      ),
+    );
+    assert.equal(outcomes[0], null);
+    assert.equal(outcomes.filter(Boolean).length, 1);
+    assert.equal((await current(c)).cost[month], 5e9);
+  });
 });

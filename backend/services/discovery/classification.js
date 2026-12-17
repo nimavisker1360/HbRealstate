@@ -122,6 +122,7 @@ const instructions = [
   "Read Turkish, English, Persian, Arabic, Russian and German. Identify the actual language. Translate the request briefly to Turkish and English.",
   "Use only explicit facts. Use null for unknowns, empty lists for unknown lists. Never infer identity, nationality, financial capacity, or personal traits. Never include names, handles, contact details or links. Never certify a buyer, date or availability. requiresVerification must be true.",
   "Distinguish genuine-looking residential, investment, commercial and land purchase requests, explicit relocation help, requests for consultants, sellers, disguised agents, owner-only and rental requests. When ambiguous choose UNCERTAIN.",
+  "A buyer asking for an agent is AGENT_SEEKER. A poster sourcing for clients, splitting commissions or collecting listings is REAL_ESTATE_AGENT even if claiming to buy. An offered unit with a sales pitch is an ad. Distinguish buying for rental yield from seeking a lease. Explicit no-brokers requests are OWNER_ONLY. Do not assume duplication without evidence.",
   "Score purchase relevance 0-100 separately from confidence. Cite concise evidence. investmentEvidence only for explicit investment intent. Prefer purchases in Istanbul, Esenyurt, Beylikdüzü, Bahçeşehir, Başakşehir, Büyükçekmece, Avcılar, Küçükçekmece, Akbatı and Koza Mahallesi.",
   "Use ISO currency, square metres, explicit room layout, Turkish place names and English property types. No invented or converted prices or returns.",
 ].join(" ");
@@ -161,27 +162,18 @@ export function payloadFor(o, cfg, stage, options = []) {
     strict: true,
     schema: schemaFor(stage),
   };
-  const payload =
-    stage === "advanced"
-      ? {
-          ...base,
-          input,
-          reasoning: { effort: "low" },
-          max_output_tokens: budgets.advanced.output,
-          instructions:
-            instructions +
-            " Independently assess readiness, investment purpose, timeline, district alternatives, missing evidence, agent risk, misleading marketing and relevance to HB. Suggest a manual next action. Draft a brief personalized reply in the request language for eligible buyers only, asking about a missing requirement. Rank suitableOptions using only refs in options compatible with explicit requirements, or [] when none. Never mention properties, prices, availability, income or returns in a draft. No invented facts.",
-          text: { format: { type: "json_schema", ...format } },
-        }
-      : {
-          ...base,
-          max_completion_tokens: budgets.screening.output,
-          messages: [
-            { role: "system", content: instructions },
-            { role: "user", content: input },
-          ],
-          response_format: { type: "json_schema", json_schema: format },
-        };
+  const payload = {
+    ...base,
+    input,
+    reasoning: { effort: stage === "advanced" ? "low" : "none" },
+    max_output_tokens: budgets[stage].output,
+    instructions:
+      instructions +
+      (stage === "advanced"
+        ? " Independently assess readiness, investment purpose, timeline, district alternatives, missing evidence, agent risk, misleading marketing and relevance to HB. Suggest a manual next action. Draft a brief personalized reply in the request language for eligible buyers only, asking about a missing requirement. Rank suitableOptions using only refs in options compatible with explicit requirements, or [] when none. Never mention properties, prices, availability, income or returns in a draft. No invented facts."
+        : ""),
+    text: { format: { type: "json_schema", ...format } },
+  };
   check(
     Buffer.byteLength(JSON.stringify(payload)) + 768 <= budgets[stage].input,
     "Input exceeds reservation",

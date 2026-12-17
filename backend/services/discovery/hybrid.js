@@ -1,10 +1,24 @@
-import { check, modes } from "./provider.js";
+import { check, modes, stageModels } from "./provider.js";
 import { evaluate, normalize } from "./analysis.js";
 
 // Standard global text pricing in USD per million tokens. No tools, long contexts or Fast mode.
 export const rates = {
+  [stageModels.screening]: {
+    input: 0.1,
+    cached: 0.01,
+    output: 0.5,
+    write: 0.125,
+    longWrite: 0.25,
+  },
+  [stageModels.advanced]: {
+    input: 8,
+    cached: 0.4,
+    output: 40,
+    write: 10,
+    longWrite: 20,
+  },
+  // Historical accounting only. Never eligible for a reservation.
   "gpt-4o-mini": { input: 0.15, cached: 0.075, output: 0.6, write: 0.15 },
-  "gpt-6.3-astra": { input: 8, cached: 0.4, output: 40, write: 10 },
 };
 export const stages = ["screening", "advanced"];
 export const budgets = {
@@ -49,7 +63,25 @@ export function validatePolicy(s, cfg) {
     Number.isFinite(s.budget) && s.budget >= 0 && s.budget <= cfg.budget,
     "Monthly AI budget exceeds server limit",
   );
-  return p;
+  const selection = {};
+  for (const stage of stages) {
+    const key = stage + "Model";
+    const id = s[key] ?? "";
+    check(
+      id === "" || id === stageModels[stage],
+      "Unsupported model selection",
+    );
+    selection[key] = id;
+  }
+  return { ...p, ...selection };
+}
+
+export function resolveModels(cfg, settings) {
+  return {
+    ...cfg,
+    model: settings.screeningModel || cfg.model,
+    advancedModel: settings.advancedModel || cfg.advancedModel,
+  };
 }
 export const modelFor = (cfg, stage) =>
   stage === "advanced" ? cfg.advancedModel : cfg.model;
@@ -66,8 +98,7 @@ export function enabled(cfg, p, stage) {
 // All reservations and actual charges are integer billionths of a dollar.
 export function ceiling(cfg, stage) {
   const model = modelFor(cfg, stage);
-  if (model !== (stage === "advanced" ? "gpt-6.3-astra" : "gpt-4o-mini"))
-    return 0;
+  if (model !== stageModels[stage]) return 0;
   const rate = rates[model],
     max = budgets[stage];
   return Math.ceil(1000 * (max.input * rate.write + max.output * rate.output));
@@ -79,30 +110,33 @@ export function usageFor(model, usage) {
   const output = usage?.output_tokens ?? usage?.completion_tokens;
   const detail = usage?.input_tokens_details ?? usage?.prompt_tokens_details;
   const cached = detail?.cached_tokens ?? 0;
-  const write = detail?.cache_write_tokens ?? 0;
-  const longWrite = detail?.cache_write_tokens_details?.ttl_12h_tokens ?? 0;
+  const breakdown = detail?.cache_write_tokens_details;
+  const longWrite = breakdown?.ttl_12h_tokens ?? 0;
+  const write =
+    detail?.cache_write_tokens ?? (breakdown?.ttl_30m_tokens ?? 0) + longWrite;
+  const shortWrite = breakdown?.ttl_30m_tokens ?? write - longWrite;
   const reasoning =
     (usage?.output_tokens_details ?? usage?.completion_tokens_details)
       ?.reasoning_tokens ?? 0;
   check(
-    rate &&
-      [input, output, cached, write, reasoning, longWrite].every(
+    Object.hasOwn(rates, model) &&
+      [input, output, cached, write, reasoning, longWrite, shortWrite].every(
         (n) => Number.isSafeInteger(n) && n >= 0,
       ) &&
       input > 0 &&
       input >= cached + write &&
       output >= reasoning &&
-      write >= longWrite,
+      write === shortWrite + longWrite &&
+      (!longWrite || rate.longWrite),
     "Invalid token accounting",
   );
-  const amount = Math.ceil(
-    1000 *
-      ((input - cached - write) * rate.input +
-        cached * rate.cached +
-        (write - longWrite) * rate.write +
-        longWrite * rate.input * 2.5 +
-        output * rate.output),
-  );
+  const amount =
+    (input - cached - write) * (rate.input * 1000) +
+    cached * (rate.cached * 1000) +
+    shortWrite * (rate.write * 1000) +
+    longWrite * ((rate.longWrite ?? 0) * 1000) +
+    output * (rate.output * 1000);
+  check(Number.isSafeInteger(amount), "Invalid usage cost");
   return { input, output, cached, write, longWrite, reasoning, amount };
 }
 

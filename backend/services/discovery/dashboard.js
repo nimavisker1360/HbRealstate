@@ -12,6 +12,7 @@ import {
   rates,
   ceiling,
   modelFor,
+  resolveModels,
   enabled,
   eligible,
 } from "./hybrid.js";
@@ -23,7 +24,7 @@ function modelUsage(s, cfg, settings, ai, day, remaining) {
       (r) =>
         r.model === model && dayKey(r.createdAt).startsWith(day.slice(0, 7)),
     );
-    const used =
+    const quotaUsed =
       (stage === "advanced" ? s.advancedCalls : s.candidates)?.[day] || 0;
     const limit = settings[stage + "Limit"];
     const maximum = ceiling(cfg, stage) / 1e9;
@@ -38,7 +39,8 @@ function modelUsage(s, cfg, settings, ai, day, remaining) {
       stage,
       model,
       limit,
-      used,
+      quotaUsed,
+      used: recent.filter((r) => dayKey(r.createdAt) === day).length,
       maximum,
       enabled: enabled(cfg, settings, stage),
       pricing: maximum ? rates[model] : null,
@@ -46,7 +48,10 @@ function modelUsage(s, cfg, settings, ai, day, remaining) {
       status: status?.model === model ? status : null,
       lastSuccess: last?.model === model ? last.at : null,
       remaining: maximum
-        ? Math.max(0, Math.min(limit - used, Math.floor(remaining / maximum)))
+        ? Math.max(
+            0,
+            Math.min(limit - quotaUsed, Math.floor(remaining / maximum)),
+          )
         : 0,
     };
   });
@@ -79,7 +84,7 @@ export async function dashboard(c) {
       .find({ available: true }, { projection: { name: 1 } })
       .toArray(),
   ]);
-  const cfg = config(),
+  const cfg = resolveModels(config(), s.settings),
     day = dayKey(),
     month = day.slice(0, 7),
     status = statusOf(s);

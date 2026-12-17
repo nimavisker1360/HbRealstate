@@ -11,17 +11,21 @@ import { Settings, Details } from "../src/pages/finder/Forms.jsx";
 globalThis.React = React;
 const models = ["screening", "advanced"].map((stage, i) => ({
   stage,
-  model: i ? "gpt-6.3-astra" : "gpt-4o-mini",
+  model: i ? "gpt-6.3-astra" : "gpt-6-luna",
   used: 0,
+  quotaUsed: 2,
+  pricing: i
+    ? { input: 8, cached: 0.4, output: 40, write: 10, longWrite: 20 }
+    : { input: 0.1, cached: 0.01, output: 0.5, write: 0.125, longWrite: 0.25 },
   limit: i ? 5 : 20,
   remaining: 3,
-  maximum: i ? 0.21088 : 0.0018288,
+  maximum: i ? 0.21088 : 0.001524,
   enabled: true,
   totals: { amount: 0, input: 0, output: 0 },
   status: {
     available: !i,
     checkedAt: "2026-12-17",
-    shutdown: i ? null : "2027-01-14",
+    shutdown: null,
   },
 }));
 const item = {
@@ -87,9 +91,22 @@ for (const [lng, heading, action] of [
       for (const s of [
         heading,
         action,
-        "gpt-4o-mini",
+        "gpt-6-luna",
         "gpt-6.3-astra",
-        "2027-01-14",
+        'value="gpt-6-luna"',
+        'value="gpt-6.3-astra"',
+        "$0.001524",
+        "0.125 / 0.25",
+        "10 / 20",
+        ...(lng === "en"
+          ? [
+              "GPT-6 Luna — Initial Screening",
+              "GPT-6.3 Astra — Advanced Intelligence",
+              "Not verified",
+              "Available",
+              "Unavailable",
+            ]
+          : []),
         "$3.5",
         "Daire arıyorum",
         "Which area works",

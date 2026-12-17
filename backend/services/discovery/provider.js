@@ -14,6 +14,10 @@ export const dayKey = (now = new Date()) =>
   new Intl.DateTimeFormat("sv-SE", { timeZone: "Europe/Istanbul" }).format(now);
 export const DAY = 86400000;
 
+export const stageModels = {
+  screening: "gpt-6-luna",
+  advanced: "gpt-6.3-astra",
+};
 export const modes = ["hybrid", "screening", "advanced", "disabled"];
 export function config(env = process.env) {
   const limit = (key, fallback, max) => {
@@ -23,7 +27,13 @@ export function config(env = process.env) {
   };
   const daily = limit("SERPAPI_DAILY_LIMIT", 7, 98),
     days = limit("HB_PILOT_DAYS", 14, 14);
-  const model = env.HB_AI_SCREENING_MODEL || env.HB_AI_MODEL || "gpt-4o-mini";
+  // Ignore retired defaults from legacy installations. Never retry with another model.
+  const legacy = env.HB_AI_MODEL;
+  const model =
+    env.HB_AI_SCREENING_MODEL ||
+    (legacy && !/^gpt-4o-mini(?:-|$)/.test(legacy)
+      ? legacy
+      : stageModels.screening);
   const budget = Number(env.HB_AI_MONTHLY_BUDGET_USD ?? 5);
   const mode = env.HB_AI_MODE ?? "hybrid";
   return {
@@ -35,7 +45,7 @@ export function config(env = process.env) {
     cron: env.HB_CRON_ENABLED === "true" && !!env.CRON_SECRET,
     ai: env.HB_AI_ENABLED === "true" && !!env.OPENAI_API_KEY,
     model,
-    advancedModel: env.HB_AI_ADVANCED_MODEL || "gpt-6.3-astra",
+    advancedModel: env.HB_AI_ADVANCED_MODEL || stageModels.advanced,
     mode: modes.includes(mode) ? mode : "disabled",
     threshold: Math.max(50, limit("HB_AI_ADVANCED_THRESHOLD", 75, 100)),
     screeningLimit: limit("HB_AI_DAILY_SCREENING_LIMIT", 20, 1000),

@@ -281,12 +281,30 @@ test("cache reads, writes and inclusive reasoning charges, safe maximum", () => 
     input_tokens_details: { cached_tokens: 400, cache_write_tokens: 300 },
     output_tokens_details: { reasoning_tokens: 100 },
   };
+  assert.equal(config({ HB_AI_MODEL: "gpt-4o-mini" }).model, "gpt-6-luna");
+  assert.equal(ceiling({ ...cfg, model: "gpt-4o-mini" }, "screening"), 0);
+  assert.equal(usageFor(cfg.model, usage).amount, 171500);
+  const breakdown = { ttl_30m_tokens: 200, ttl_12h_tokens: 100 };
+  const detail = {
+    ...usage.input_tokens_details,
+    cache_write_tokens_details: breakdown,
+  };
+  assert.equal(
+    usageFor(cfg.model, { ...usage, input_tokens_details: detail }).amount,
+    184000,
+  );
+  assert.throws(() =>
+    usageFor(cfg.model, {
+      ...usage,
+      input_tokens_details: { ...detail, cache_write_tokens: 299 },
+    }),
+  );
   const u = usageFor(cfg.advancedModel, usage);
   assert.equal(u.amount, 13560000);
   assert.equal(ceiling(cfg, "advanced"), 210880000);
-  assert.equal(ceiling(cfg, "screening"), 1828800);
+  assert.equal(ceiling(cfg, "screening"), 1524000);
   assert.equal(
-    usageFor(cfg.model, {
+    usageFor("gpt-4o-mini", {
       prompt_tokens: 1000,
       completion_tokens: 100,
       prompt_tokens_details: { cached_tokens: 500 },

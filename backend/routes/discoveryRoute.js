@@ -31,7 +31,12 @@ import {
   runSearch,
 } from "../services/discovery/jobs.js";
 import { analyze, checkModel } from "../services/discovery/ai.js";
-import { stages, nextStage, policy } from "../services/discovery/hybrid.js";
+import {
+  stages,
+  nextStage,
+  policy,
+  resolveModels,
+} from "../services/discovery/hybrid.js";
 import { review } from "../services/discovery/review.js";
 import {
   confirmAvailability,
@@ -132,7 +137,15 @@ export function createDiscoveryRouter({
           output = await refreshAccount(c);
           break;
         case "settings": {
-          const settings = validateSettings(b.settings, cfg);
+          check(
+            b.settings &&
+              typeof b.settings === "object" &&
+              !Array.isArray(b.settings),
+          );
+          const settings = {
+            ...state.settings,
+            ...validateSettings({ ...state.settings, ...b.settings }, cfg),
+          };
           check(
             b.version === state.version,
             "Settings changed. Refresh first.",
@@ -197,7 +210,9 @@ export function createDiscoveryRouter({
         case "models":
           await limit(c, actor + "models", 6);
           await Promise.all(
-            stages.map((stage) => checkModel(c, cfg, stage, true)),
+            stages.map((stage) =>
+              checkModel(c, resolveModels(cfg, state.settings), stage, true),
+            ),
           );
           break;
         case "analyze":
