@@ -305,6 +305,7 @@ const names = {
   "Previous analysis": ["Önceki analiz", "Предыдущий анализ"],
   "Not analyzed": ["Analiz edilmedi", "Анализа ещё нет"],
   Workflow: ["İş akışı", "Этап"],
+  "Manual review": ["Manuel inceleme", "Ручная проверка"],
   "Pending review": ["İnceleme bekliyor", "На рассмотрении"],
   "Potential buyer": ["Potansiyel alıcı", "Потенциальный покупатель"],
   "Verified buyer": ["Doğrulanmış alıcı", "Проверенный покупатель"],

@@ -396,6 +396,7 @@ export default function LeadFinder() {
                   {[
                     "All",
                     "Pending Advanced",
+                    "Manual review",
                     "Owner Only",
                     "Low priority",
                   ].map((key) => (
@@ -415,6 +416,7 @@ export default function LeadFinder() {
                   .filter(
                     (o) =>
                       group === "All" ||
+                      (group === "Manual review" && o.manualReview) ||
                       (group === "Owner Only" &&
                         o.classification === "OWNER_ONLY") ||
                       (group === "Pending Advanced" &&

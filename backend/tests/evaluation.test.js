@@ -4,6 +4,7 @@ import { readFileSync } from "node:fs";
 import { replay, runEvaluation } from "../evaluation/evaluate.js";
 import { mockResponse } from "../evaluation/mock.js";
 import { responseText } from "../services/discovery/ai.js";
+import { compare, readRecords } from "../evaluation/compare.js";
 import { filter } from "../services/discovery/analysis.js";
 const cases = JSON.parse(
   readFileSync(new URL("../evaluation/buyers.json", import.meta.url), "utf8"),
@@ -77,4 +78,28 @@ test("offline replay exports only routed requests, rejects incomplete, mismatche
   );
   res.model = "gpt-4o-mini";
   assert.throws(() => replay(rows, saved), /Unexpected response model/);
+});
+test("controlled replay uses only charged responses, with no invented Astra decisions", () => {
+  const records = readRecords();
+  const baseline = compare(records);
+  assert.equal(baseline.rows.length, 20);
+  assert.equal(baseline.screening.n, 16);
+  assert.equal(baseline.pairedAstra.n, 5);
+  assert.equal(
+    baseline.costs.all.amount,
+    records.reduce((sum, r) => sum + r.amount, 0),
+  );
+  assert.ok(baseline.knownUsd <= 1);
+  for (const threshold of [50, 60, 65, 70, 75, 80]) {
+    const run = compare(records, threshold);
+    assert.equal(run.selected.length, 5);
+    assert.deepEqual(run.missing, []);
+  }
+  const removed = baseline.selected[0];
+  const partial = compare(
+    records.filter((r) => r.stage !== "advanced" || r.id !== removed),
+  );
+  assert.deepEqual(partial.missing, [removed]);
+  assert.equal(partial.rows.find((r) => r.id === removed).final, null);
+  assert.equal(partial.hybrid.n, 15);
 });

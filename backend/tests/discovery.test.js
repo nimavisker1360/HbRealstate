@@ -18,6 +18,7 @@ import {
   statusOf,
   reserveSearch,
   reserveAI,
+  reserveEvaluation,
   defaults,
   cleanup,
 } from "../services/discovery/store.js";
@@ -43,6 +44,8 @@ import {
 import { batch, runSearch, storeResults } from "../services/discovery/jobs.js";
 import { schemaFor } from "../services/discovery/classification.js";
 import { ceiling } from "../services/discovery/hybrid.js";
+import { analyzeSample, cohort, shortlist } from "../evaluation/controlled.js";
+import { mockResponse } from "../evaluation/mock.js";
 import { analyze } from "../services/discovery/ai.js";
 import { review } from "../services/discovery/review.js";
 import { dashboard } from "../services/discovery/dashboard.js";
@@ -1381,4 +1384,110 @@ test("only one concurrent Luna reservation fits the final monthly balance", asyn
     assert.equal(outcomes.filter(Boolean).length, 1);
     assert.equal((await current(c)).cost[month], 5e9);
   });
+});
+test("isolated evaluation shares monetary and daily limits, locks attempts and never activates the pilot", async () => {
+  const c = await init(client.db("controlled"));
+  const env = { ...process.env },
+    real = global.fetch;
+  const rows = cohort(settings);
+  const now = new Date(),
+    day = dayKey(now),
+    cost = "cost." + day.slice(0, 7);
+  let calls = 0;
+  process.env.HB_AI_MODE = "hybrid";
+  process.env.HB_AI_ENABLED = "true";
+  global.fetch = async (url, opt) => {
+    assert.equal(url, "https://api.openai.com/v1/responses");
+    const body = JSON.parse(opt.body),
+      data = JSON.parse(body.input);
+    assert.deepEqual(
+      Object.keys(data).sort(),
+      calls ? ["options", "request", "title"] : ["request", "title"],
+    );
+    assert.equal(data.request, rows[2].post.description);
+    calls++;
+    return Response.json(
+      mockResponse("", calls === 1 ? "screening" : "advanced", body),
+    );
+  };
+  try {
+    const record = await analyzeSample(c, rows[2], "screening", day, () => {});
+    assert.equal(record.amount, 270000);
+    assert.equal((await current(c)).buyerEvalV1.amount, 270000);
+    await assert.rejects(
+      analyzeSample(c, cohort(settings)[2], "screening", day, () => {}),
+    );
+    // Synthetic reply above uses keywords and may not qualify. Supply a positive fixture for routing.
+    rows[2].post.screening = mockScreen;
+    rows[2].post.analysis = analysis;
+    assert.equal(shortlist(rows, cfg)[0].id, rows[2].id);
+    await analyzeSample(c, rows[2], "advanced", day, () => {});
+    const s = await current(c);
+    assert.equal(s.status, "Idle");
+    assert.equal(s.aiTotal, undefined);
+    assert.equal(s.cost[day.slice(0, 7)], 44670000);
+    assert.equal(s.candidates[day], 1);
+    assert.equal(s.advancedCalls[day], 1);
+    assert.equal(await c.results.countDocuments(), 0);
+    assert.equal(calls, 2);
+    await locked(c, async (owner) => {
+      assert.equal(await reserveAI(c, owner, settings, 1), null);
+      const reserve = (i) =>
+        reserveEvaluation(
+          c,
+          owner,
+          settings,
+          now,
+          "screening",
+          hash("test" + i),
+          cfg,
+        );
+      await c.state.updateOne({ _id: "pilot" }, { $set: { [cost]: 5e9 - 1 } });
+      assert.equal(await reserve(0), null);
+      await c.state.updateOne(
+        { _id: "pilot" },
+        { $set: { [cost]: 0, ["candidates." + day]: 20 } },
+      );
+      assert.equal(await reserve(1), null);
+      await c.state.updateOne(
+        { _id: "pilot" },
+        {
+          $set: {
+            ["candidates." + day]: 1,
+            "buyerEvalV1.amount": 1e9 - ceiling(cfg, "screening"),
+          },
+        },
+      );
+      const race = await Promise.all(
+        Array.from({ length: 8 }, (_, i) => reserve(i + 5)),
+      );
+      assert.equal(race.filter(Boolean).length, 1);
+      assert.equal((await current(c)).buyerEvalV1.amount, 1e9);
+    });
+  } finally {
+    global.fetch = real;
+    for (const k of ["HB_AI_MODE", "HB_AI_ENABLED"])
+      if (env[k] === undefined) delete process.env[k];
+      else process.env[k] = env[k];
+  }
+});
+test("uncertain leads stay visible to manual reviewers if Astra cannot run", async () => {
+  const c = await init(client.db("manualReview"));
+  await c.state.updateOne(
+    { _id: "pilot" },
+    { $set: { "settings.advancedLimit": 0 } },
+  );
+  await c.results.insertOne({
+    ...result,
+    screening: { ...mockScreen, classification: "UNCERTAIN" },
+    analysis: { ...analysis, classification: "INSUFFICIENT_INFORMATION" },
+    aiState: "Failed",
+  });
+  const [row] = (await dashboard(c)).results;
+  assert.equal(row.queue, null);
+  assert.equal(row.manualReview, true);
+  assert.equal(row.workflow, "Manual review");
+  assert.equal(row.qualified, false);
+  await review(c, result._id, { action: "reject" }, "tester");
+  assert.equal((await dashboard(c)).results[0].manualReview, false);
 });

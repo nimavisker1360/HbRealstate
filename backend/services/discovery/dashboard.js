@@ -101,6 +101,15 @@ export async function dashboard(c) {
     const permitted = eligible(o) && allowedSource(o, settings);
     const tried = (k) => !!s.aiAttempts?.[attemptKey(o, k, modelFor(cfg, k))];
     const queued = stage && permitted && !tried(stage) ? stage : null;
+    // Keep uncertain cases visible to people even when advanced analysis is
+    // disabled, exhausted, unavailable or failed. Preserve future retry eligibility.
+    const manualReview =
+      o.status === "Pending" &&
+      !o.crmId &&
+      !o.possibleDuplicate &&
+      ["UNCERTAIN", "INSUFFICIENT_INFORMATION"].includes(
+        assessment.classification,
+      );
     // Load verbose model outputs and history only when an administrator opens a record.
     const { history, advanced, screening, ...summary } = o;
     return {
@@ -109,8 +118,10 @@ export async function dashboard(c) {
       screening: screening
         ? { score: screening.score, classification: screening.classification }
         : null,
+      manualReview,
       workflow:
         o.workflow ||
+        (manualReview && "Manual review") ||
         (o.crmId
           ? "Converted to CRM"
           : o.status === "Verified"
@@ -133,7 +144,8 @@ export async function dashboard(c) {
   const verified = data.filter(
     (o) => o.qualified && o.status === "Verified",
   ).length;
-  const aiCost = ai.reduce((n, r) => n + r.amount, 0) / 1e9;
+  const aiCost =
+    ai.filter((r) => !r.evaluation).reduce((n, r) => n + r.amount, 0) / 1e9;
   const counts = (kind) =>
     data.filter(
       (o) =>

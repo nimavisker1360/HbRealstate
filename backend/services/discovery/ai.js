@@ -96,11 +96,11 @@ export function attemptKey(o, stage, model) {
       : [];
   return hash(JSON.stringify([model, stage, o.fingerprint, requirements]));
 }
-async function complete(payload) {
+export async function complete(payload, timeout) {
   return request(
     "responses",
     payload,
-    payload.reasoning.effort === "none" ? 10500 : 20000,
+    timeout ?? (payload.reasoning.effort === "none" ? 10500 : 20000),
   );
 }
 export function verifyResponseModel(res, model) {

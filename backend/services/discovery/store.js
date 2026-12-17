@@ -1,7 +1,7 @@
 import { check, config, dayKey, DAY, hash } from "./provider.js";
 import { weights, safeUrl } from "./analysis.js";
 import { allocation, seeds, sources, permittedDomains } from "./templates.js";
-import { policy, validatePolicy } from "./hybrid.js";
+import { policy, validatePolicy, ceiling, enabled } from "./hybrid.js";
 import { randomUUID } from "node:crypto";
 
 const names = {
@@ -297,6 +297,52 @@ export async function reserveAI(
   key,
   cfg = config(),
 ) {
+  return reserveQuota(c, owner, settings, amount, now, stage, key, cfg, false);
+}
+
+// One isolated, pre-pilot evaluation. No route accepts this scope or a user-supplied cap.
+// Only monetary and daily counters are shared. The pilot lifecycle is unchanged.
+export async function reserveEvaluation(
+  c,
+  owner,
+  settings,
+  now,
+  stage,
+  key,
+  cfg,
+) {
+  const p = policy(settings, cfg);
+  if (
+    !["screening", "advanced"].includes(stage) ||
+    !enabled(cfg, p, stage) ||
+    p.mode !== "hybrid" ||
+    !/^[a-f0-9]{64}$/.test(key)
+  )
+    return null;
+  return reserveQuota(
+    c,
+    owner,
+    settings,
+    ceiling(cfg, stage),
+    now,
+    stage,
+    key,
+    cfg,
+    true,
+  );
+}
+
+async function reserveQuota(
+  c,
+  owner,
+  settings,
+  amount,
+  now,
+  stage,
+  key,
+  cfg,
+  evaluation,
+) {
   const p = policy(settings, cfg);
   if (
     !Number.isSafeInteger(amount) ||
@@ -308,10 +354,28 @@ export async function reserveAI(
     cost = "cost." + day.slice(0, 7);
   // Preserve the pre-upgrade screening counter and shared monthly ledger.
   const n = (stage === "advanced" ? "advancedCalls." : "candidates.") + day;
-  const slot = key && "aiAttempts." + key;
+  const slot =
+    key && (evaluation ? "buyerEvalV1.attempts." : "aiAttempts.") + key;
+  const counters = evaluation
+    ? { "buyerEvalV1.amount": amount, ["buyerEvalV1." + stage]: 1 }
+    : { aiTotal: 1 };
+  const guard = evaluation
+    ? { _id: "pilot", owner, until: { $gt: now }, status: "Idle" }
+    : active(owner, now);
+  const scopeLimits = evaluation
+    ? [
+        lt("buyerEvalV1." + stage, stage === "advanced" ? 5 : 20),
+        {
+          $lte: [
+            { $add: [{ $ifNull: ["$buyerEvalV1.amount", 0] }, amount] },
+            1e9,
+          ],
+        },
+      ]
+    : [lt("aiTotal", "$aiCap")];
   const result = await c.state.updateOne(
     {
-      ...active(owner, now),
+      ...guard,
       "settings.aiEnabled": true,
       ...(key ? { [slot]: { $exists: false } } : {}),
       $expr: {
@@ -322,7 +386,7 @@ export async function reserveAI(
               { $ifNull: ["$settings." + stage + "Limit", p[stage + "Limit"]] },
             ],
           }),
-          lt("aiTotal", "$aiCap"),
+          ...scopeLimits,
           {
             $lte: [
               { $add: [{ $ifNull: ["$" + cost, 0] }, amount] },
@@ -338,7 +402,7 @@ export async function reserveAI(
       },
     },
     {
-      $inc: { [cost]: amount, [n]: 1, aiTotal: 1 },
+      $inc: { [cost]: amount, [n]: 1, ...counters },
       ...(key ? { $set: { [slot]: true } } : {}),
     },
   );
