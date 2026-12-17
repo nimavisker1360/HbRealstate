@@ -22,6 +22,7 @@ export async function review(c, id, body, actor) {
         "country",
         "city",
         "district",
+        "neighborhood",
         "propertyType",
         "rooms",
         "currency",

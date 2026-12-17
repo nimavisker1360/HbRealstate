@@ -19,6 +19,7 @@ import useAdmin from "../hooks/useAdmin";
 import UserDetailContext from "../context/UserDetailContext";
 import { api } from "../utils/api";
 import { Grid, Tag, External, Overview, Field, Facts } from "./finder/Ui";
+import Inventory from "./finder/Inventory";
 import { useLabels, navigation, money, cols, fmtDate } from "./finder/format";
 import {
   Details,
@@ -409,38 +410,10 @@ export default function LeadFinder() {
                   <button onClick={() => find(o)}>{tr("Find matches")}</button>
                 )}
               />
-              <h3>Commercial availability</h3>
-              <p>
-                Only listings with a current confirmation can be recommended.
-              </p>
-              <Grid
+              <Inventory
                 rows={data.properties}
-                columns={{
-                  ...cols("title city price currency rooms type available"),
-                  expires: (r) => fmtDate(r.expires),
-                }}
-                actions={(p) => (
-                  <>
-                    {p.available ? (
-                      <button
-                        className="danger"
-                        onClick={() =>
-                          send("availability", { id: p.id, available: false })
-                        }
-                      >
-                        Withdraw
-                      </button>
-                    ) : (
-                      <button
-                        onClick={() =>
-                          open({ type: "Verify availability", item: p })
-                        }
-                      >
-                        {tr("Verify")}
-                      </button>
-                    )}
-                  </>
-                )}
+                send={send}
+                verify={(item) => open({ type: "Verify availability", item })}
               />
             </>
           )}

@@ -59,7 +59,7 @@
 | HBSearchJobs | شناسهٔ قطعی روز و درخواست، تاریخ و ترکیب وضعیت و تاریخ |
 | HBSearchOpportunities | شناسهٔ قطعی پست یا نشانی، fingerprint غیر یکتا، تاریخ و وضعیت همراه تاریخ |
 | HBOpportunityReviews | نتیجه و تاریخ |
-| HBDiscoveryAvailability | شناسهٔ ملک، انقضای TTL |
+| HBDiscoveryAvailability | شناسهٔ ملک و `validUntil` برای اعتبار تجاری، پاک‌سازی طبق دورهٔ نگهداری. ایندکس TTL روی `expires` برای رکوردهای قدیمی باقی می‌ماند. |
 | HBBusinessPartners | شناسهٔ مکان یا اثر انگشت کسب‌وکار و تاریخ |
 | HBAIUsage | تاریخ و وضعیت همراه تاریخ |
 | HBActivityLogs | تاریخ |
@@ -72,6 +72,8 @@
 فایل‌های تغییرکرده شامل backend/app.js، backend/controllers/userCntrl.js، backend/services/aiSalesAgent/aiProviderService.js، backend/package.json، package-lock.json، frontend/src/App.jsx، frontend/src/hooks/useAdmin.jsx، frontend/src/pages/AdminPanel.jsx و vercel.json هستند. مدل Prisma و فایل‌های کلید واقعی تغییر نکرده‌اند.
 
 ## آزمون و محدودیت‌ها
+
+[گزارش ممیزی موجودی املاک](AI_LEAD_FINDER_INVENTORY_FA.md) شامل قواعد تطبیق و نتایج آزمون‌های نسخهٔ جدید است. آمار زیر به نسخهٔ اولیه مربوط است.
 
 در اجرای نهایی هر ۲۷ آزمون سرور موفق بود. موارد شامل کلید نامعتبر و غایب، فهرست فیلدهای مجاز حساب، سهمیهٔ هم‌زمان، قفل، تکرار پست، فیلتر آگهی و درخواست مالک، امتیاز و بودجه، انقضا، کنترل دسترسی، ارز و موجودی، تبدیل CRM، بازبینی بدون هوش مصنوعی، پردازش با پاسخ‌های شبیه‌سازی‌شدهٔ HTTP، تکرار Cron، تفکیک Maps و بررسی محدود عامل فروش قبلی بود. آزمون بدون توکن روی مسیر قدیمی عمداً پاسخ ۴۰۱ و پیام Unauthorized ایجاد می‌کند.
 

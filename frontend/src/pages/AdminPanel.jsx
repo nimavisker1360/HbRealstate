@@ -24,7 +24,7 @@ import {
   Select,
 } from "@mantine/core";
 import { useAuth0 } from "@auth0/auth0-react";
-import { Navigate, useNavigate } from "react-router-dom";
+import { Navigate, useNavigate, useSearchParams } from "react-router-dom";
 import AddLocation from "../components/AddLocation";
 import UploadImage from "../components/UploadImage";
 import BasicDetails from "../components/BasicDetails";
@@ -350,6 +350,16 @@ BlogSeoFields.propTypes = {
   setBlogForm: PropTypes.func.isRequired,
 };
 
+const propertyLabel = (property, language) => {
+  const lang = language?.split("-")[0];
+  const titles = [property.projectName, property.title];
+  return [
+    property["projectName_" + lang], property["title_" + lang],
+    ...titles.flatMap((v) => [v?.[lang], v, v?.en, v?.tr, v?.ru]),
+    property.title_en, property.title_tr, property.title_ru,
+  ].find((v) => typeof v === "string" && v.trim()) || property.id;
+};
+
 const AdminPanel = () => {
   const [active, setActive] = useState(0);
   const [activeTab, setActiveTab] = useState("bookings");
@@ -380,6 +390,23 @@ const AdminPanel = () => {
   const [propertyFilter, setPropertyFilter] = useState("all"); // all, sale, local-project, international-project
   const [editModalOpened, setEditModalOpened] = useState(false);
   const [selectedProperty, setSelectedProperty] = useState(null);
+  const [params, setParams] = useSearchParams();
+  const editId = params.get("editProperty");
+  useEffect(() => {
+    if (!activeAdmin || !token || !editId || !properties) return;
+    setActiveTab("propertyList");
+    const property = properties.find((p) => p.id === editId);
+    if (property) {
+      setSelectedProperty(property);
+      setEditModalOpened(true);
+    } else {
+      toast.error("Property not found");
+    }
+    // Consume the link once so refetching after a save cannot reopen the modal.
+    const next = new URLSearchParams(params);
+    next.delete("editProperty");
+    setParams(next, { replace: true });
+  }, [activeAdmin, token, editId, properties, params, setParams]);
   const [deleteModalOpened, setDeleteModalOpened] = useState(false);
   const [propertyToDelete, setPropertyToDelete] = useState(null);
   const [deleteLoading, setDeleteLoading] = useState(false);
@@ -2579,13 +2606,13 @@ const AdminPanel = () => {
                             {property.image && (
                               <img
                                 src={property.image}
-                                alt={property.title}
+                                alt={propertyLabel(property, i18n.language)}
                                 className="w-14 h-14 rounded-lg object-cover"
                               />
                             )}
                             <div>
                               <Text size="sm" fw={500} lineClamp={1} maw={200}>
-                                {property.title}
+                                {propertyLabel(property, i18n.language)}
                               </Text>
                               <Text
                                 size="xs"

@@ -20,11 +20,19 @@ export function Tag({ value }) {
           "Verified",
           "Running",
           "Complete",
+          "Available",
           "Connected",
           "High Priority",
         ].includes(value)
           ? "teal"
-          : ["Rejected", "Failed", "Stopped", "Expired"].includes(value)
+          : [
+                "Rejected",
+                "Failed",
+                "Stopped",
+                "Expired",
+                "Unavailable",
+                "Missing information",
+              ].includes(value)
             ? "red"
             : "blue"
       }

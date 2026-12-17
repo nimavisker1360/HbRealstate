@@ -324,6 +324,8 @@ export async function reserveAI(c, owner, settings, amount, now = new Date()) {
 export async function cleanup(c, days) {
   const createdAt = { $lt: new Date(Date.now() - days * DAY) };
   const ids = await c.results.distinct("_id", { createdAt });
+  // Keep expired manual checks visible until the normal retention cutoff.
+  await c.inventory.deleteMany({ validUntil: createdAt });
   await Promise.all(
     ["jobs", "partners", "ai", "logs", "results", "reviews"].map((k) =>
       c[k].deleteMany(

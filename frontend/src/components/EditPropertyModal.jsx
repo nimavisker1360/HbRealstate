@@ -115,6 +115,8 @@ const SortableImage = ({ url, index, onRemove }) => {
 // Property categories
 const propertyCategories = [
   { value: "residential", label: "Konut", icon: FaHome },
+  { value: "apartment", label: "Daire", icon: FaHome },
+  { value: "office", label: "Ofis", icon: FaBriefcase },
   { value: "villa", label: "Vila", icon: FaHome },
   { value: "commercial", label: "Ticari", icon: FaBriefcase },
   { value: "land", label: "Arsa", icon: FaLandmark },
@@ -825,7 +827,7 @@ const EditPropertyModal = ({ opened, setOpened, property, onSuccess }) => {
   // Initialize form when property changes
   useEffect(() => {
     if (property && opened) {
-      const propertyTypeValue = ["sale", "local-project", "international-project"].includes(
+      const propertyTypeValue = ["sale", "rent", "local-project", "international-project"].includes(
         property.propertyType
       )
         ? property.propertyType
@@ -913,7 +915,7 @@ const EditPropertyModal = ({ opened, setOpened, property, onSuccess }) => {
       setProjectStatus(property.projectStatus || "devam-ediyor");
       setListingStatus(
         normalizeListingStatus(property.listingStatus) ||
-          (property.propertyType === "sale"
+          (["sale", "rent"].includes(property.propertyType)
             ? "ready"
             : listingStatusFromProjectStatus(property.projectStatus) || "offplan")
       );
@@ -1565,6 +1567,7 @@ const EditPropertyModal = ({ opened, setOpened, property, onSuccess }) => {
             value={form.values.propertyType}
             onChange={handlePropertyTypeChange}
             data={[
+              ...(property?.propertyType === "rent" ? [{ label: "Kiralık", value: "rent" }] : []),
               {
                 label: (
                   <div className="flex items-center justify-center gap-2 py-1">
@@ -1670,8 +1673,7 @@ const EditPropertyModal = ({ opened, setOpened, property, onSuccess }) => {
           )}
         </div>
 
-        {/* Show these sections only for SALE properties */}
-        {form.values.propertyType === "sale" && (
+        {["sale", "rent"].includes(form.values.propertyType) && (
           <>
             {/* Property Category */}
             <Select
@@ -1835,8 +1837,7 @@ const EditPropertyModal = ({ opened, setOpened, property, onSuccess }) => {
           </>
         )}
 
-        {/* Show these sections only for SALE properties */}
-        {form.values.propertyType === "sale" && (
+        {["sale", "rent"].includes(form.values.propertyType) && (
           <>
             {/* Consultant Selector */}
             <Select
@@ -3125,8 +3126,8 @@ const EditPropertyModal = ({ opened, setOpened, property, onSuccess }) => {
                     onLoadedData={(e) => {
                       e.target.style.opacity = "1";
                     }}
-                    onMouseEnter={(e) => { try { e.target.play(); } catch {} }}
-                    onMouseLeave={(e) => { try { e.target.pause(); e.target.currentTime = 0.1; } catch {} }}
+                    onMouseEnter={(e) => { try { e.target.play(); } catch { /* Preview unavailable */ } }}
+                    onMouseLeave={(e) => { try { e.target.pause(); e.target.currentTime = 0.1; } catch { /* Media not seekable */ } }}
                     style={{ opacity: 0, transition: "opacity 0.3s" }}
                   />
                   <div className="absolute inset-0 flex flex-col items-center justify-center pointer-events-none">

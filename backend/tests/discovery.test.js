@@ -28,7 +28,12 @@ import {
   sanitize,
   safeUrl,
 } from "../services/discovery/analysis.js";
-import { inventoryRow, matches } from "../services/discovery/matching.js";
+import {
+  confirmAvailability,
+  inventory,
+  inventoryRow,
+  matches,
+} from "../services/discovery/matching.js";
 import { runSearch, storeResults } from "../services/discovery/jobs.js";
 import { analyze } from "../services/discovery/ai.js";
 import { review } from "../services/discovery/review.js";
@@ -283,6 +288,272 @@ test("verified property matching maximum five", () =>
   assert.equal(matches({ ...result, analysis }, Array(7).fill(row)).length, 5));
 test("missing availability", () =>
   assert.deepEqual(matches({ ...result, analysis }, [inventoryRow(p)]), []));
+
+const home = {
+  ...p,
+  _id: "abcdef0123456789abcdef01",
+  title: "Garden residence",
+  category: "apartment",
+  price: 315000,
+  country: "Turkey TR",
+  city: "İstanbul",
+  address: "Üsküdar / Altunizade Mh.",
+  rooms: "2+1",
+  area: { net: 92, gross: 115 },
+  buildingAge: 0,
+  image: "https://example.com/home.jpg",
+};
+const checked = { checkedAt: new Date(), expires: new Date(Date.now() + DAY) };
+const buyer = (requirements) => ({
+  analysis: { classification: "DIRECT_BUYER", purchaseIntent: true },
+  requirements,
+});
+const findHomes = (a, listings) =>
+  matches(
+    buyer(a),
+    listings.map((listing) => inventoryRow(listing, checked)),
+  );
+
+test("inventory reads legacy public records, drafts and rentals without changing Residency", async () => {
+  const c = await init(client.db("inventory"));
+  const collection = c.db.collection("Residency");
+  const legacy = {
+    ...home,
+    _id: new ObjectId(),
+    userEmail: "private@example.com",
+  };
+  delete legacy.published;
+  await collection.insertMany([
+    legacy,
+    { ...home, _id: new ObjectId(), published: false },
+    { ...home, _id: new ObjectId(), propertyType: "rent" },
+  ]);
+  const before = await collection.find().toArray();
+  const rows = await inventory(c);
+  assert.equal(rows.length, 3);
+  assert.equal(rows.filter((r) => r.published).length, 2);
+  assert.equal(
+    rows.filter((r) => r.availability === "Awaiting confirmation").length,
+    3,
+  );
+  assert.equal(await c.inventory.countDocuments(), 0);
+  assert.doesNotMatch(JSON.stringify(rows), /private@example/);
+  const id = String(legacy._id);
+  await confirmAvailability(c, id, "admin", true, "apartment");
+  const manual = await c.inventory.findOne({ _id: id });
+  assert.equal(manual.validUntil - manual.checkedAt, DAY);
+  assert.equal(
+    matches(buyer({ city: "Istanbul" }), await inventory(c))[0].id,
+    id,
+  );
+  await c.inventory.updateOne(
+    { _id: id },
+    { $set: { validUntil: new Date(Date.now() - DAY) } },
+  );
+  await cleanup(c, 30);
+  assert.equal(
+    (await inventory(c)).find((r) => r.id === id).availability,
+    "Expired",
+  );
+  await confirmAvailability(c, id, "admin", false);
+  assert.deepEqual(await collection.find().toArray(), before);
+  assert.equal((await current(c)).status, "Idle");
+});
+
+test("multilingual names, nested location, media and zero building age", () => {
+  const r = inventoryRow({
+    ...home,
+    title: { en: "  ", tr: "Bahçeli daire" },
+    title_ru: "Квартира",
+    addressDetails: {
+      city: "Bursa",
+      district: "Nilüfer",
+      neighborhood: "Görükle",
+    },
+    image: "javascript:alert(1)",
+    images: ["https://example.com/a.jpg"],
+  });
+  assert.equal(r.title, "Bahçeli daire");
+  assert.equal(r.titles.ru, "Квартира");
+  assert.equal(r.city, "Bursa");
+  assert.equal(r.district, "Nilüfer");
+  assert.equal(r.neighborhood, "Görükle");
+  assert.equal(r.image, "https://example.com/a.jpg");
+  assert.equal(r.buildingAge, 0);
+  assert.equal(r.quality, "Complete");
+  assert.equal(r.url, "/listing/" + home._id);
+  assert.equal(r.available, false);
+});
+
+test("unknown fields remain null, bedroom counts and unit codes never invent layouts", () => {
+  const r = inventoryRow({
+    title: {},
+    rooms: " ",
+    price: "0",
+    facilities: { bedrooms: 2 },
+    area: { net: 0 },
+    dairePlanlari: [{ tip: "V6" }, { tip: "Garden" }],
+  });
+  for (const k of [
+    "id",
+    "title",
+    "rooms",
+    "currency",
+    "price",
+    "area",
+    "buildingAge",
+    "url",
+    "image",
+  ])
+    assert.equal(r[k], null, k);
+  assert.equal(r.bedrooms, 2);
+  assert.equal(r.quality, "Missing information");
+  assert.ok(r.missingPrice && r.missingFields.includes("rooms"));
+});
+
+test("Istanbul apartment buyer requires the right district, net area, layout and currency", () => {
+  const needs = {
+    country: "Türkiye",
+    city: "Istanbul",
+    district: "Uskudar",
+    neighborhood: "Altunizade Mh.",
+    propertyType: "flat",
+    rooms: "2 + 1",
+    budgetMax: 320000,
+    currency: "USD",
+    minArea: 90,
+  };
+  assert.equal(findHomes(needs, [home]).length, 1);
+  for (const change of [
+    { price: 0 },
+    { price: null },
+    { price: 330000 },
+    { currency: "TRY" },
+    { currency: null },
+    { address: "Şişli" },
+    { rooms: null },
+    { category: "residential" },
+    { area: { net: 80, gross: 120 } },
+  ])
+    assert.deepEqual(findHomes(needs, [{ ...home, ...change }]), []);
+});
+
+test("villa, office, commercial and land searches respect the requested category", () => {
+  const listings = ["villa", "office", "commercial", "land"].map(
+    (category) => ({
+      ...home,
+      category,
+      rooms: category === "villa" ? "4+1" : null,
+      currency: "TRY",
+      price: 21000000,
+      area: { gross: 260 },
+    }),
+  );
+  for (const propertyType of ["villa", "office", "commercial", "land"]) {
+    const found = findHomes(
+      {
+        propertyType,
+        city: "Istanbul",
+        currency: "TRY",
+        budgetMax: 23000000,
+        minArea: 250,
+      },
+      listings,
+    );
+    assert.deepEqual(
+      found.map((r) => r.type),
+      propertyType === "commercial" ? ["office", "commercial"] : [propertyType],
+    );
+  }
+  assert.equal(inventoryRow(listings[3]).quality, "Complete");
+});
+
+const project = {
+  ...home,
+  propertyType: "local-project",
+  category: "residential",
+  projectName: "Park Towers",
+  title: "",
+  rooms: null,
+  price: 0,
+  area: { gross: 0, net: 0 },
+  dairePlanlari: [
+    { tip: "OFFICE", metrekare: 50, fiyatUSD: 165000 },
+    { tip: "1+1", metrekare: 70, fiyatUSD: 210000 },
+    { tip: "2+1 DBX", metrekare: 120, fiyatUSD: 420000, fiyatEUR: 385000 },
+  ],
+  projeHakkinda: {
+    specialOffers: [
+      { enabled: true, roomType: "3+1", areaM2: 160, priceGBP: 470000 },
+      { enabled: false, roomType: "5+1", areaM2: 500, priceGBP: 500000 },
+    ],
+  },
+};
+test("project layouts, plan prices and offers are separate from a zero listing price", () => {
+  const r = inventoryRow(project);
+  assert.equal(r.title, "Park Towers");
+  assert.equal(r.rooms, "1+1, 2+1, 3+1");
+  assert.equal(r.areaMin, 50);
+  assert.equal(r.areaMax, 160);
+  assert.equal(r.price, null);
+  assert.equal(r.url, "/projects/" + home._id);
+  assert.equal(r.missingPrice, true);
+  const needs = {
+    propertyType: "investment project",
+    city: "Istanbul",
+    rooms: "2+1",
+    minArea: 100,
+    budgetMax: 400000,
+    currency: "EUR",
+  };
+  const [unit] = findHomes(needs, [project]);
+  assert.equal(unit.price, 385000);
+  assert.equal(unit.area, 120);
+  assert.equal(unit.rooms, "2+1");
+  assert.equal(unit.priceSource, "Floor plan");
+  assert.deepEqual(findHomes({ ...needs, currency: "USD" }, [project]), []);
+  assert.deepEqual(
+    findHomes({ ...needs, rooms: "1+1", currency: "USD" }, [project]),
+    [],
+  );
+  assert.equal(
+    findHomes({ ...needs, rooms: "3+1", currency: "GBP", budgetMax: 480000 }, [
+      project,
+    ])[0].priceSource,
+    "Special offer",
+  );
+  assert.equal(
+    findHomes({ propertyType: "office", budgetMax: 180000, currency: "USD" }, [
+      project,
+    ])[0].area,
+    50,
+  );
+});
+
+test("publication, commercial checks and buyer eligibility are independent", () => {
+  for (const change of [{ published: false }, { propertyType: "rent" }]) {
+    const r = inventoryRow({ ...home, ...change }, checked);
+    assert.equal(r.availability, "Available");
+    assert.deepEqual(matches(buyer({ city: "Istanbul" }), [r]), []);
+  }
+  for (const change of [
+    { sold: true },
+    { available: false },
+    { updatedAt: new Date(Date.now() + 1000) },
+  ])
+    assert.deepEqual(
+      findHomes({ city: "Istanbul" }, [{ ...home, ...change }]),
+      [],
+    );
+  const expired = inventoryRow(home, {
+    ...checked,
+    type: "villa",
+    expires: new Date(0),
+  });
+  assert.equal(expired.availability, "Expired");
+  assert.equal(expired.type, "apartment");
+  assert.equal(expired.available, false);
+});
 test("CRM permission and idempotency, retention preserves customer", async () => {
   const c = await pilot();
   await c.results.insertOne({

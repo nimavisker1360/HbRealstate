@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { useTranslation } from "react-i18next";
 import { Link } from "react-router-dom";
 import { Check, Field, Facts, Tag, External } from "./Ui";
 import { label, fmtDate, money, useLabels } from "./format";
@@ -238,11 +239,14 @@ export function Availability({ item, send }) {
     [paymentTerms, setTerms] = useState(item.paymentTerms || "");
   return (
     <>
-      <h3>{item.title}</h3>
+      <h3 dir="auto">{item.displayTitle || item.id}</h3>
       <p>
-        Confirm current commercial availability for sale with the responsible
-        consultant. Confirmation expires in 24 hours or when the listing
-        changes.
+        {item.id} · {item.transaction || "Unknown transaction"} ·{" "}
+        {item.publication}
+      </p>
+      <p>
+        Confirm current commercial availability with the responsible consultant.
+        Confirmation expires in 24 hours or when the listing changes.
       </p>
       <Field name="Verified property type" value={type} onChange={setType} />
       <Field name="Payment terms" value={paymentTerms} onChange={setTerms} />
@@ -369,6 +373,7 @@ export function Details({ item: o, data, send, find }) {
                     "country",
                     "city",
                     "district",
+                    "neighborhood",
                     "propertyType",
                     "rooms",
                     "minArea",
@@ -445,6 +450,8 @@ export function Details({ item: o, data, send, find }) {
   );
 }
 export function Matches({ items }) {
+  const { i18n } = useTranslation();
+  const lang = i18n.language?.split("-")[0];
   return items.length ? (
     items.map((p) => (
       <section className="lf-box" key={p.id}>
@@ -456,7 +463,9 @@ export function Matches({ items }) {
             alt=""
           />
         )}
-        <Link to={"/listing/" + p.id}>{p.title} ↗</Link>
+        <Link to={p.url} dir="auto">
+          {p.titles[lang] || p.title} ↗
+        </Link>
         <h3>
           {p.percentage}% · {Number(p.price).toLocaleString()} {p.currency}
         </h3>
@@ -465,6 +474,11 @@ export function Matches({ items }) {
             country: p.country,
             city: p.city,
             district: p.district,
+            neighborhood: p.neighborhood,
+            type: p.type,
+            priceSource: p.priceSource,
+            unit: p.unitLabel,
+            buildingAge: p.buildingAge,
             rooms: p.rooms,
             areaM2: p.area,
             availableUntil: fmtDate(p.expires),

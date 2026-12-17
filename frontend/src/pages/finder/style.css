@@ -252,6 +252,30 @@
   background: #205fc2;
   color: white;
 }
+.lf-inventory label {
+  max-width: 320px;
+}
+.lf-inventory td {
+  vertical-align: top;
+  min-width: 135px;
+}
+.lf-inventory td:nth-child(2),
+.lf-inventory td:nth-child(3),
+.lf-inventory td:nth-child(4) {
+  min-width: 190px;
+}
+.lf-inventory img {
+  height: 86px;
+}
+.lf-inventory td small {
+  display: block;
+  margin-top: 5px;
+}
+.lf-inventory summary {
+  cursor: pointer;
+  color: #185bbb;
+  margin-top: 6px;
+}
 @media (max-width: 920px) {
   .lf-layout {
     display: block;

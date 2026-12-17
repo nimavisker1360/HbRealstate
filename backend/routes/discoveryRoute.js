@@ -216,7 +216,7 @@ export function createDiscoveryRouter({
           );
           if (b.available)
             check(
-              (await inventory(c)).some((p) => p.id === b.id),
+                (await inventory(c)).some((p) => p.id === b.id && p.canConfirm),
               "Listing not available",
             );
           await confirmAvailability(

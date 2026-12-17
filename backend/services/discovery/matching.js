@@ -1,100 +1,80 @@
-import { normalize, safeUrl, evaluate } from "./analysis.js";
+import { evaluate } from "./analysis.js";
 import { DAY } from "./provider.js";
+import { canonical, layout } from "./inventory.js";
 
-const sale = ["sale", "local-project", "international-project"];
-function canonical(s) {
-  const n = normalize(s);
-  return (
+export { inventory, inventoryRow } from "./inventory.js";
+
+function compatibleType(request, type, project) {
+  if (!request) return true;
+  const wanted = canonical(request);
+  if (wanted === "project") return project;
+  if (wanted === "commercial") return ["commercial", "office"].includes(type);
+  if (wanted === "residential")
+    return ["apartment", "villa", "house", "residential"].includes(type);
+  return wanted === type;
+}
+
+// Never combine a project's advertised price with another unit's rooms or area.
+function pricedUnit(p, a) {
+  const currency = a.currency?.trim().toUpperCase();
+  const choices = [
     {
-      "turkey tr": "turkey",
-      turkiye: "turkey",
-      "north cyprus": "northern cyprus",
-      flat: "apartment",
-      daire: "apartment",
-      "ready to move": "ready",
-      "off plan": "offplan",
-    }[n] || n
-  );
+      source: "Listing",
+      rooms: p.directRooms,
+      area: p.listingArea,
+      prices: p.currency && p.price ? { [p.currency]: p.price } : {},
+    },
+    ...p.options,
+  ];
+  for (const unit of choices) {
+    const type = unit.type || p.type;
+    if (!compatibleType(a.propertyType, type, p.project)) continue;
+    if (a.rooms && (!unit.rooms || layout(a.rooms) !== unit.rooms)) continue;
+    if (a.minArea && !(unit.area >= a.minArea)) continue;
+    const code = currency || Object.keys(unit.prices)[0];
+    const amount = unit.prices[code];
+    if (
+      !(amount > 0) ||
+      amount < (a.budgetMin ?? 0) ||
+      amount > (a.budgetMax ?? Infinity)
+    )
+      continue;
+    return {
+      price: amount,
+      currency: code,
+      type,
+      rooms: unit.rooms,
+      area: unit.area,
+      priceSource: unit.source,
+      unitLabel: unit.label,
+    };
+  }
+  return null;
 }
-export function inventoryRow(p, confirmation, now = new Date()) {
-  const expires = confirmation?.expires;
-  const available = Boolean(
-    expires > now &&
-      confirmation.checkedAt >= p.updatedAt &&
-      p.published === true &&
-      sale.includes(p.propertyType) &&
-      p.available !== false &&
-      p.sold !== true,
-  );
-  return {
-    id: String(p._id),
-    title: p.title,
-    image: safeUrl(p.image || p.images?.[0]),
-    price: p.price,
-    currency: p.currency,
-    country: p.country,
-    city: p.addressDetails?.city || p.city,
-    district: p.addressDetails?.district,
-    rooms: p.rooms,
-    area: p.area?.net || p.area?.gross,
-    type: confirmation?.type || p.category,
-    paymentTerms: confirmation?.paymentTerms || p.kampanya,
-    deliveryStatus: p.listingStatus || p.projectStatus,
-    transaction: p.propertyType,
-    available,
-    expires: available ? expires : null,
-  };
-}
-export async function inventory(c) {
-  const [rows, checks] = await Promise.all([
-    c.db
-      .collection("Residency")
-      .find(
-        { published: true, propertyType: { $in: sale } },
-        {
-          projection: {
-            title: 1,
-            image: 1,
-            images: 1,
-            price: 1,
-            currency: 1,
-            country: 1,
-            addressDetails: 1,
-            city: 1,
-            rooms: 1,
-            area: 1,
-            category: 1,
-            kampanya: 1,
-            listingStatus: 1,
-            projectStatus: 1,
-            published: 1,
-            propertyType: 1,
-            updatedAt: 1,
-            sold: 1,
-            available: 1,
-          },
-        },
-      )
-      .toArray(),
-    c.inventory.find().toArray(),
-  ]);
-  const byId = new Map(checks.map((r) => [r._id, r]));
-  return rows.map((p) => inventoryRow(p, byId.get(String(p._id))));
-}
+
 export function matches(o, properties) {
   if (!evaluate(o).qualified) return [];
   const a = { ...o.analysis, ...o.requirements };
   const budget = a.budgetMin != null || a.budgetMax != null;
+  const attributes = [
+    "country",
+    "city",
+    "district",
+    "neighborhood",
+    "paymentTerms",
+    "deliveryStatus",
+  ];
   if (
-    (budget && !a.currency) ||
+    (budget && !a.currency?.trim()) ||
     !(
-      a.city ||
-      a.district ||
-      a.country ||
       budget ||
       a.rooms ||
       a.propertyType ||
-      a.minArea
+      a.minArea ||
+      a.city ||
+      a.district ||
+      a.neighborhood ||
+      a.country
     )
   )
     return [];
@@ -102,64 +82,28 @@ export function matches(o, properties) {
     .flatMap((p) => {
       if (
         !p.available ||
-        !sale.includes(p.transaction) ||
-        !p.currency ||
-        !(p.price > 0)
+        !p.published ||
+        p.transaction !== "sale" ||
+        !p.id ||
+        !p.title
       )
         return [];
-      if (a.currency && a.currency !== p.currency) return [];
-      if (
-        budget &&
-        (p.price < (a.budgetMin ?? 0) || p.price > (a.budgetMax ?? Infinity))
-      )
-        return [];
-      const reasons = ["Sale", "Availability checked"],
-        missing = [];
-      if (budget) reasons.push("Price in " + p.currency);
-      for (const [key, field] of Object.entries({
-        country: "country",
-        city: "city",
-        district: "district",
-        rooms: "rooms",
-        propertyType: "type",
-        paymentTerms: "paymentTerms",
-        deliveryStatus: "deliveryStatus",
-        minArea: "area",
-      })) {
+      const reasons = ["Sale", "Availability checked"];
+      for (const key of attributes) {
         if (!a[key]) continue;
-        const value = p[field];
-        if (
-          !value ||
-          (field === "type" &&
-            value === "residential" &&
-            canonical(a[key]) !== "residential")
-        ) {
-          missing.push(key);
-          continue;
-        }
-        if (
-          field === "area"
-            ? !(Number(value) >= a.minArea)
-            : canonical(value) !== canonical(a[key])
-        )
-          return [];
+        if (!p[key] || canonical(p[key]) !== canonical(a[key])) return [];
         reasons.push(key);
       }
-      if (reasons.length === 2) return [];
-      return [
-        {
-          ...p,
-          reasons,
-          missing,
-          percentage: Math.round(
-            (100 * reasons.length) / (reasons.length + missing.length),
-          ),
-        },
-      ];
+      const unit = pricedUnit(p, a);
+      if (!unit) return [];
+      if (budget) reasons.push("Price in " + unit.currency);
+      for (const key of ["propertyType", "rooms", "minArea"])
+        if (a[key]) reasons.push(key);
+      return [{ ...p, ...unit, reasons, missing: [], percentage: 100 }];
     })
-    .sort((a, b) => b.percentage - a.percentage)
     .slice(0, 5);
 }
+
 export async function confirmAvailability(
   c,
   id,
@@ -176,7 +120,7 @@ export async function confirmAvailability(
       _id: id,
       actor,
       checkedAt,
-      expires: new Date(+checkedAt + DAY),
+      validUntil: new Date(+checkedAt + DAY),
       type,
       paymentTerms,
     },
