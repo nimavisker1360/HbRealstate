@@ -1,3 +1,4 @@
+import { Controls, BuyerAnalysis } from "./Hybrid";
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Link } from "react-router-dom";
@@ -45,44 +46,18 @@ export function Settings({ data, send }) {
         });
       }}
     >
-      <h3>Daily allocation · {data.cfg.daily} maximum</h3>
+      <h3>
+        {tr("Daily allocation")} · ≤ {data.cfg.daily}
+      </h3>
       {numbers("allocation")}
-      <h3>Score weights · capped at 100</h3>
+      <h3>{tr("Score weights")} · ≤ 100</h3>
       {numbers("weights")}
-      <h3>OpenAI · {data.cfg.model}</h3>
-      <Check
-        name="Enable classification within server limits"
-        value={s.aiEnabled}
-        onChange={change("aiEnabled")}
-      />
+      <Controls settings={s} set={set} cfg={data.cfg} />
+      <h3>{tr("Permitted public sources")}</h3>
       <p>
-        Confirm prices for this model before saving. Zero prices disable
-        analysis.
-      </p>
-      <div className="lf-fields">
-        {["budget", "inputRate", "outputRate", "retention"].map((k, i) => (
-          <Field
-            key={k}
-            type="number"
-            step={i === 3 ? 1 : "any"}
-            min={i === 3 ? 1 : 0}
-            name={
-              [
-                "Monthly USD",
-                "USD / 1M input",
-                "USD / 1M output",
-                "Retention days",
-              ][i]
-            }
-            value={s[k]}
-            onChange={change(k)}
-          />
-        ))}
-      </div>
-      <h3>Permitted public sources</h3>
-      <p>
-        Enable only where search, review and processing are permitted. Public
-        queries use the domain list below.
+        {tr(
+          "Enable only where search, review and processing are permitted. Public queries use the domain list below.",
+        )}
       </p>
       <div className="lf-row">
         {sources.map((k) => (
@@ -114,11 +89,13 @@ export function Settings({ data, send }) {
           type="button"
           onClick={() =>
             window.confirm(
-              "Delete discovery data older than the saved retention period?",
+              tr(
+                "Delete discovery data older than the saved retention period?",
+              ),
             ) && send("cleanup")
           }
         >
-          Apply saved retention now
+          {tr("Apply saved retention now")}
         </button>
       </div>
     </form>
@@ -207,13 +184,7 @@ export function Start({ data, send }) {
             .map(([k, n]) => k + " × " + n),
           maxSearches: cfg.total,
           schedule: cfg.cron ? "Daily" : "Manual only",
-          estimatedAI: cfg.aiReady
-            ? "Up to " +
-              20 * cfg.days +
-              " calls · " +
-              money(cfg.maxCost * 20 * cfg.days) +
-              " maximum before monthly cap"
-            : "Off",
+          maxDailyAI: cfg.aiReady ? money(cfg.maxDaily) : "Off",
           monthlyBudget: money(s.budget),
           start: fmtDate(start),
           end: fmtDate(start + cfg.days * 86400000),
@@ -289,8 +260,8 @@ export function Details({ item: o, data, send, find }) {
         data={{
           id,
           source: o.source,
-          language: o.language,
-          discovered: fmtDate(o.createdAt),
+          language: o.detectedLanguage || o.language,
+          discoveredAt: fmtDate(o.createdAt),
           unverifiedDateHint: o.dateHint,
           published: o.publishedAt?.slice(0, 10),
           possibleDuplicate: o.possibleDuplicate,
@@ -299,26 +270,17 @@ export function Details({ item: o, data, send, find }) {
         }}
       />
       <h3>
-        {o.score} / 100 · {o.priority}
+        {tr("Weighted score")} · {o.score} / 100 · {tr(o.priority)}
       </h3>
-      <p>{o.reasons.join(" · ") || "No scoring evidence"}</p>
-      {o.analysis && <Facts data={o.analysis} />}
+      <p>{o.reasons.join(" · ") || tr("No scoring evidence")}</p>
+      <BuyerAnalysis item={o} data={data} send={send} />
+      {o.analysis && !o.history?.length && <Facts data={o.analysis} />}
       <div className="lf-row">
         <button disabled={!o.qualified} onClick={() => find(o)}>
-          Find Matching Properties
+          {tr("Find matches")}
         </button>
         {!o.crmId && (
           <>
-            <button
-              disabled={
-                !!o.block ||
-                !data.cfg.aiReady ||
-                !["Verified", "Pending"].includes(o.status)
-              }
-              onClick={() => send("reanalyze", { id })}
-            >
-              {tr("Re-analyze")}
-            </button>
             <button onClick={() => review("duplicate")}>
               {tr("Mark as Duplicate")}
             </button>
@@ -333,7 +295,7 @@ export function Details({ item: o, data, send, find }) {
             ) && review("delete")
           }
         >
-          Delete
+          {tr("Delete")}
         </button>
       </div>
       {data.reviews
@@ -347,26 +309,27 @@ export function Details({ item: o, data, send, find }) {
         <>
           <Field name="Internal note" maxLength={1000} {...field("note")} />
           <button disabled={!form.note} onClick={() => review("note")}>
-            Add Internal Note
+            {tr("Add Internal Note")}
           </button>
           <Field
             name="Consultant"
             options={[
-              { label: "Choose…", value: "" },
+              { label: tr("Choose…"), value: "" },
               ...data.consultants.map((x) => ({ value: x._id, label: x.name })),
             ]}
             {...field("consultant")}
           />
           <button disabled={!form.consultant} onClick={() => review("assign")}>
-            Assign Consultant
+            {tr("Assign Consultant")}
           </button>
           {!o.excluded && (
             <>
               <details>
-                <summary>Record confirmed requirements</summary>
+                <summary>{tr("Record confirmed requirements")}</summary>
                 <p>
-                  These fields override AI suggestions for scoring, property
-                  matching and CRM. Leave unknown fields blank.
+                  {tr(
+                    "These fields override AI suggestions for scoring, property matching and CRM. Leave unknown fields blank.",
+                  )}
                 </p>
                 <div className="lf-fields">
                   {[
@@ -399,10 +362,10 @@ export function Details({ item: o, data, send, find }) {
                     send("review", { id, action: "requirements", requirements })
                   }
                 >
-                  Save requirements
+                  {tr("Save requirements")}
                 </button>
               </details>
-              <h3>Human verification</h3>
+              <h3>{tr("Human verification")}</h3>
               <Field
                 type="date"
                 name="Verified publication date, if known"
@@ -419,7 +382,7 @@ export function Details({ item: o, data, send, find }) {
           )}
           {o.status === "Verified" && o.qualified && (
             <>
-              <h3>CRM permission</h3>
+              <h3>{tr("CRM permission")}</h3>
               <Check
                 name="Processing permission confirmed"
                 {...field("processing")}
@@ -476,6 +439,7 @@ export function Matches({ items }) {
             district: p.district,
             neighborhood: p.neighborhood,
             type: p.type,
+            astraRank: p.astraRank,
             priceSource: p.priceSource,
             unit: p.unitLabel,
             buildingAge: p.buildingAge,

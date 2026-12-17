@@ -62,7 +62,13 @@ export function Facts({ data }) {
       {Object.entries(data).map(([k, v]) => (
         <div key={k}>
           <dt>{tr(label(k))}</dt>
-          <dd>{show(v)}</dd>
+          <dd>
+            {typeof v === "boolean"
+              ? tr(show(v))
+              : k === "classification" && v
+                ? tr(label(v.toLowerCase().replaceAll("_", " ")))
+                : show(v)}
+          </dd>
         </div>
       ))}
     </dl>
@@ -101,6 +107,7 @@ export function Field({
   );
 }
 export function Check({ name, value, onChange }) {
+  const tr = useLabels();
   return (
     <label className="lf-check">
       <input
@@ -108,7 +115,7 @@ export function Check({ name, value, onChange }) {
         checked={!!value}
         onChange={(e) => onChange(e.target.checked)}
       />
-      {name}
+      {tr(name)}
     </label>
   );
 }

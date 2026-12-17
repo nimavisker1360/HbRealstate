@@ -1,7 +1,7 @@
 import { check, hash } from "./provider.js";
 export const allocation = { tr: 3, en: 1, fa: 1, ar: 1, ru: 1, de: 0 };
 export const regions =
-  "Bahçeşehir|Esenyurt|Beylikdüzü|Başakşehir|Büyükçekmece|Avcılar|Akbatı|Akkoza|Kozapark|Istanbul|Northern Cyprus".split(
+  "Bahçeşehir|Esenyurt|Beylikdüzü|Başakşehir|Büyükçekmece|Avcılar|Akbatı|Küçükçekmece|Koza Mahallesi|Istanbul|Northern Cyprus".split(
     "|",
   );
 export const markets = {

@@ -10,11 +10,28 @@ export const normalize = (s) =>
     .replaceAll("ı", "i")
     .replace(/[^\p{L}\p{N}]+/gu, " ")
     .trim();
-export const sanitize = (s, n = 600) =>
+export const plain = (s) =>
   String(s ?? "")
+    .replace(/<(script|style)\b[^>]*>[\s\S]*?<\/\1>/gi, " ")
+    .replace(/<[^>]*>|&(?:nbsp|lt|gt|quot|amp|#\d+);/gi, " ")
+    .replace(/(?:^|\s)@[\p{L}\p{N}_.-]+/gu, " ");
+export const sanitize = (s, n = 600) =>
+  plain(s)
     .replace(
       /(?:https?:\/\/|www\.|wa\.me\/|t\.me\/)\S+|[^\s@]*@\S+|(?:\+?\p{Nd}[\s().\-\/]*){7,}/giu,
-      " ",
+      (match, index, full) => {
+        // Preserve a long numerical budget only when explicitly attached to currency.
+        const left = full.slice(Math.max(0, index - 8), index);
+        const right = full.slice(
+          index + match.length,
+          index + match.length + 8,
+        );
+        return /^\d{7,9}\s*$/.test(match) &&
+          (/(?:[$€₺£]|USD|EUR|TRY|GBP|TL)\s*$/i.test(left) ||
+            /^\s*(?:[$€₺£]|USD|EUR|TRY|GBP|TL)/i.test(right))
+          ? match
+          : " ";
+      },
     )
     .replace(/[\u0000-\u001f\u202a-\u202e\u2066-\u2069<>]/g, " ")
     .replace(/\s+/g, " ")
@@ -59,6 +76,12 @@ export function safeUrl(value) {
   }
 }
 export function candidate(row, q, settings) {
+  if (
+    !row ||
+    !Object.hasOwn(sources, q.source) ||
+    !settings.sources.includes(q.source)
+  )
+    return;
   const url = safeUrl(row.link);
   if (!url) return;
   const u = new URL(url),
@@ -125,31 +148,51 @@ export function similar(a, b) {
 export function filter(text) {
   const t = normalize(text);
   if (
-    /arabami satiyorum|satilik (araba|arac|motor)|motosiklet|motorcycle|car for sale|selling my car|pet for sale|yavru kedi|puppies|dating|arkadaslik|iphone|satilik telefon|продам авто|فروش خودرو/.test(
-      t,
-    )
-  )
-    return "UNRELATED";
-  if (
-    /roommate|flatmate|room for rent|rent a room|ev arkadasi|kiralik oda|комнату|همخانه/.test(
-      t,
-    )
-  )
-    return "RENTAL_REQUEST";
-  if (
-    /sahibinden|emlakci.*istemiyorum|aracisiz|owners? only|no (agents|brokers)|direct from (the )?owner|بدون واسطه|فقط مالک|من المالك|без посредников|от собственника|ohne makler/.test(
+    /owners? only|no (agents|brokers)|direct from (the )?owner|sahibinden|emlakci.*istemiyorum|aracisiz|بدون واسطه|فقط مالک|من المالك|بدون وسيط|без посредников|от собственника|ohne makler/.test(
       t,
     )
   )
     return "OWNER_ONLY";
   if (
-    /our agency|i am a real estate agent|emlak ofisimiz|contact our agents|licensed realtor/.test(
+    /arabami satiyorum|satilik (araba|arac|motor)|car for sale|selling my car|pet for sale|yavru kedi|puppies for sale|satilik telefon|продам авто|فروش خودرو|سيارة للبيع|auto zu verkaufen|dating site/.test(
+      t,
+    )
+  )
+    return "UNRELATED";
+  if (
+    /we are hiring|job vacancy|now hiring|eleman araniyor|personel araniyor|استخدام کارمند|مطلوب موظف|вакансия|wir stellen ein/.test(
+      t,
+    )
+  )
+    return "UNRELATED";
+  if (/دنبال مشاور املاک|به دنبال مشاور/.test(t)) return null;
+  if (
+    /our agency offers|i am a real estate agent|emlak ofisimiz|contact our agents|our latest listings|^مشاور املاک هستم|نحن وكالة عقارية|наше агентство|unser maklerburo|guaranteed returns.*(?:call|dm|contact)/.test(
       t,
     )
   )
     return "REAL_ESTATE_AGENT";
   if (
-    /dairemi satiyorum|evimi satiyorum|selling my (house|apartment)|property for sale|apartments? for sale|продам квартиру|شقة للبيع|آپارتمان فروشی/.test(
+    /dairemi satiyorum|evimi satiyorum|selling my (house|apartment)|продам квартиру|خانه ام را می فروشم|ابيع شقتي|verkaufe meine wohnung/.test(
+      t,
+    )
+  )
+    return "PROPERTY_SELLER";
+  // Generic words like "for sale" also occur in real buyer requests.
+  if (
+    /looking (?:for|to)|want to buy|need (?:an? )?|ariyorum|almak istiyorum|ابحث|اريد|دنبال|خرید|ищу|куплю|suche|kaufen/.test(
+      t,
+    )
+  )
+    return null;
+  if (
+    /roommate wanted|room for rent|rent a room|ev arkadasi araniyor|kiralik oda|همخانه|сдам комнату|zimmer zu vermieten/.test(
+      t,
+    )
+  )
+    return "RENTAL_REQUEST";
+  if (
+    /property for sale|apartments? for sale|house for sale|شقة للبيع|اپارتمان فروشی|wohnung zu verkaufen/.test(
       t,
     )
   )
@@ -162,6 +205,8 @@ export const buyers = [
   "AGENT_REQUEST",
   "RELOCATION_BUYER",
   "POSSIBLE_BUYER",
+  "COMMERCIAL_BUYER",
+  "LAND_BUYER",
 ];
 const classes = [
   ...buyers,
@@ -239,7 +284,9 @@ export function evaluate(o, rules = weights) {
           : a.classification) ||
     "Unclassified";
   const excluded =
-    classification !== "Unclassified" && !buyers.includes(classification);
+    !["Unclassified", "INSUFFICIENT_INFORMATION", "UNCERTAIN"].includes(
+      classification,
+    ) && !buyers.includes(classification);
   const qualified =
     !excluded &&
     !["Duplicate", "Rejected"].includes(o.status) &&

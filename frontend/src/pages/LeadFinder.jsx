@@ -19,6 +19,7 @@ import useAdmin from "../hooks/useAdmin";
 import UserDetailContext from "../context/UserDetailContext";
 import { api } from "../utils/api";
 import { Grid, Tag, External, Overview, Field, Facts } from "./finder/Ui";
+import { HybridPanel } from "./finder/Hybrid";
 import Inventory from "./finder/Inventory";
 import { useLabels, navigation, money, cols, fmtDate } from "./finder/format";
 import {
@@ -53,6 +54,7 @@ const asResult = (record) => {
   };
   return {
     ...o,
+    language: o.detectedLanguage,
     opportunity: o._id.slice(0, 10),
     location: [o.analysis?.district, o.analysis?.city]
       .filter(Boolean)
@@ -81,6 +83,7 @@ export default function LeadFinder() {
     [error, setError] = useState(""),
     [busy, setBusy] = useState(false);
   const [dialog, open] = useState(null),
+    [group, setGroup] = useState("All"),
     [scope, setScope] = useState(null),
     [country, setCountry] = useState("Turkey"),
     [sector, setSector] = useState("");
@@ -131,7 +134,14 @@ export default function LeadFinder() {
       toast.error(e.response?.data?.message || "Request failed");
       if (
         e.response?.status === 403 ||
-        ["run", "reanalyze", "partner", "continue", "classify"].includes(action)
+        [
+          "run",
+          "analyze",
+          "reanalyze",
+          "partner",
+          "continue",
+          "classify",
+        ].includes(action)
       )
         await refresh();
     } finally {
@@ -174,8 +184,21 @@ export default function LeadFinder() {
     metrics.searches < pilot.cap;
   const go = (i, ids = null) => {
     setTab(i);
+    setGroup("All");
     setScope(ids);
     open(null);
+  };
+  const showDetails = async (item) => {
+    if (busy) return;
+    setBusy(true);
+    try {
+      const detail = await request("details", { id: item._id });
+      open({ type: "Details", item: { ...item, ...detail } });
+    } catch {
+      toast.error(tr("Could not load candidate"));
+    } finally {
+      setBusy(false);
+    }
   };
   const find = (o) => send("match", { id: o._id });
   const queryRows = queries.map((q) => ({ ...q, rangeDays: q.range }));
@@ -293,6 +316,12 @@ export default function LeadFinder() {
             Ends <b>{fmtDate(pilot.end)}</b>
           </span>
         </div>
+        {usage.warnings.length > 0 && (
+          <p role="alert" className="lf-budget">
+            {tr("Budget warning")} · {usage.warnings.join("% · ")}% ·{" "}
+            {money(usage.remaining)} {tr("remaining")}
+          </p>
+        )}
         <fieldset disabled={busy} key={tab}>
           {tab === 0 && <Overview data={data} />}
           {tab === 1 && (
@@ -362,8 +391,39 @@ export default function LeadFinder() {
                   Clear search history filter
                 </button>
               )}
+              {tab === 2 && (
+                <div className="lf-row">
+                  {[
+                    "All",
+                    "Pending Advanced",
+                    "Owner Only",
+                    "Low priority",
+                  ].map((key) => (
+                    <button
+                      className={key === group ? "primary" : ""}
+                      key={key}
+                      onClick={() => setGroup(key)}
+                    >
+                      {tr(key)}
+                    </button>
+                  ))}
+                </div>
+              )}
               <Grid
+                key={group}
                 rows={results
+                  .filter(
+                    (o) =>
+                      group === "All" ||
+                      (group === "Owner Only" &&
+                        o.classification === "OWNER_ONLY") ||
+                      (group === "Pending Advanced" &&
+                        o.queue === "advanced") ||
+                      (group === "Low priority" &&
+                        o.screening?.score < 50 &&
+                        !o.queue &&
+                        !o.excluded),
+                  )
                   .filter(
                     (o) =>
                       (!scope || scope.includes(o._id)) &&
@@ -372,7 +432,7 @@ export default function LeadFinder() {
                   .map(asResult)}
                 columns={{
                   ...cols("opportunity source title"),
-                  status,
+                  workflow: (o) => <Tag value={o.workflow} />,
                   ...cols("score priority classification confidence"),
                   original: (o) => (
                     <External url={o.url}>{tr("Original post")}</External>
@@ -386,10 +446,7 @@ export default function LeadFinder() {
                 actions={(o) => (
                   <button
                     onClick={() =>
-                      open({
-                        type: "Details",
-                        item: results.find((r) => r._id === o._id),
-                      })
+                      showDetails(results.find((r) => r._id === o._id))
                     }
                   >
                     {tr("Details")}
@@ -503,6 +560,9 @@ export default function LeadFinder() {
               )}
             />
           )}
+          {(tab === 7 || tab === 8) && (
+            <HybridPanel data={data} send={send} showDetails={showDetails} />
+          )}
           {tab === 7 && <Settings key={data.version} data={data} send={send} />}
           {tab === 8 && (
             <>
@@ -527,20 +587,10 @@ export default function LeadFinder() {
                     monthly: usage.monthly + " / " + cfg.monthly,
                   }}
                 />
-                <h3>
-                  OpenAI · {cfg.model} · {cfg.aiReady ? "Configured" : "Off"}
-                </h3>
-                <Facts
-                  data={{
-                    dailyCandidates: usage.candidates + " / 20",
-                    monthlyCost: money(usage.monthlyCost),
-                    perOpportunity: money(usage.perOpportunity),
-                    perVerified: money(usage.perVerified),
-                  }}
-                />
+                <h3>{tr("AI usage")}</h3>
                 {["Today", "Month"].map((k, i) => (
                   <div key={k}>
-                    <h3>{k}</h3>
+                    <h3>{tr(k)}</h3>
                     <Facts
                       data={period(
                         data.ai.filter((r) =>
@@ -557,7 +607,9 @@ export default function LeadFinder() {
                 rows={data.ai.map((r) => ({ ...r, cost: r.amount / 1e9 }))}
                 columns={{
                   ...dateCols,
-                  ...cols("model input output cost result"),
+                  ...cols(
+                    "stage model input cached write output reasoning cost result",
+                  ),
                 }}
               />
             </>
@@ -573,7 +625,7 @@ export default function LeadFinder() {
       <Modal
         opened={!!dialog}
         onClose={() => !busy && open(null)}
-        title={dialog?.type}
+        title={dialog?.type && tr(dialog.type)}
         size="lg"
         centered
       >

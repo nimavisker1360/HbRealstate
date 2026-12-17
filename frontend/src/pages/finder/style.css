@@ -302,3 +302,30 @@
     padding: 12px;
   }
 }
+.lf-hybrid progress {
+  display: block;
+  width: 100%;
+  height: 10px;
+  margin: 12px 0;
+  accent-color: #16796b;
+}
+.lf-hybrid summary {
+  color: #1b518b;
+  font-weight: 600;
+  cursor: pointer;
+  padding: 0.65rem 0;
+}
+.lf-hybrid details {
+  border-top: 1px solid var(--line);
+  margin: 10px 0;
+}
+.lf-hybrid .lf-facts {
+  grid-template-columns: repeat(auto-fit, minmax(min(136px, 100%), 1fr));
+}
+.lf p.lf-budget,
+.lf-hybrid [role="alert"] {
+  color: #873310;
+  background: #fff4df;
+  border-radius: 9px;
+  padding: 10px 14px;
+}

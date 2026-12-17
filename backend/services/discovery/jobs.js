@@ -8,7 +8,21 @@ import {
   DiscoveryError,
 } from "./provider.js";
 import { current, active, reserveSearch, statusOf, log } from "./store.js";
-import { analyze, priced } from "./ai.js";
+import {
+  analyze,
+  priced,
+  allowedSource,
+  checkModel,
+  attemptKey,
+} from "./ai.js";
+import {
+  policy,
+  priority,
+  nextStage,
+  enabled,
+  modelFor,
+  ceiling,
+} from "./hybrid.js";
 import { candidate, similar, sanitize, safeUrl } from "./analysis.js";
 import { dailyPlan, paramsFor } from "./templates.js";
 
@@ -55,6 +69,8 @@ export async function storeResults(c, q, settings, rows, key) {
     if (!q.partner) {
       o.possibleDuplicate =
         existing.find((x) => x._id !== o._id && similar(x, o))?._id || null;
+      if (o.possibleDuplicate && o.block === "REAL_ESTATE_AGENT")
+        o.repeatedMarketing = true;
       existing.push(o);
     }
     items.push({ ...o, createdAt: new Date(), firstJob: key });
@@ -186,25 +202,60 @@ export async function batch(
     }
   }
   if (priced(s.settings, cfg)) {
-    const rows = await c.results
-      .find({
-        status: "Pending",
-        block: null,
-        aiState: null,
-        possibleDuplicate: null,
-        crmId: null,
-      })
-      .sort({ createdAt: 1 })
-      .limit(20)
-      .toArray();
-    for (const o of rows) {
-      if (Date.now() + 13000 > deadline) break;
-      if (!(await analyze(c, owner, o, s.settings, cfg))) {
-        warning ||=
-          "AI processing stopped. Check budget, daily limit and usage.";
-        break;
+    const p = policy(s.settings, cfg);
+    const paused = new Set();
+    // Drain previously ranked requests first, then rank newly screened posts together.
+    for (const stage of ["advanced", "screening", "advanced"]) {
+      if (paused.has(stage) || !enabled(cfg, p, stage)) continue;
+      const model = modelFor(cfg, stage);
+      const state = await current(c);
+      const day = dayKey();
+      const used =
+        (stage === "advanced" ? state.advancedCalls : state.candidates)?.[
+          day
+        ] || 0;
+      const limit = p[stage + "Limit"] - used;
+      if (
+        limit <= 0 ||
+        (state.cost?.[day.slice(0, 7)] || 0) + ceiling(cfg, stage) >
+          p.budget * 1e9
+      )
+        continue;
+      const rows = (
+        await c.results
+          .find({
+            status: "Pending",
+            block: null,
+            possibleDuplicate: null,
+            crmId: null,
+          })
+          .toArray()
+      )
+        .filter(
+          (o) =>
+            nextStage(o, p) === stage &&
+            !state.aiAttempts?.[attemptKey(o, stage, model)] &&
+            allowedSource(o, s.settings),
+        )
+        .sort((a, b) => priority(b) - priority(a) || a.createdAt - b.createdAt)
+        .slice(0, limit);
+      if (!rows.length || Date.now() + 5500 > deadline) continue;
+      if (!(await checkModel(c, cfg, stage)).available) {
+        paused.add(stage);
+        warning = "Model unavailable. Requests remain queued.";
+        continue;
       }
-      classified++;
+      for (const o of rows) {
+        if (Date.now() + (stage === "advanced" ? 22000 : 13000) > deadline)
+          break;
+        if (!(await analyze(c, owner, o, s.settings, cfg, undefined, stage))) {
+          warning =
+            "AI processing paused. Check model status, budget and usage.";
+          paused.add(stage);
+          break;
+        }
+        classified++;
+      }
     }
   }
   return { searches, classified, warning };

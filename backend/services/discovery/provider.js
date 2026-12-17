@@ -14,6 +14,7 @@ export const dayKey = (now = new Date()) =>
   new Intl.DateTimeFormat("sv-SE", { timeZone: "Europe/Istanbul" }).format(now);
 export const DAY = 86400000;
 
+export const modes = ["hybrid", "screening", "advanced", "disabled"];
 export function config(env = process.env) {
   const limit = (key, fallback, max) => {
     if (env[key] === undefined) return fallback;
@@ -22,11 +23,9 @@ export function config(env = process.env) {
   };
   const daily = limit("SERPAPI_DAILY_LIMIT", 7, 98),
     days = limit("HB_PILOT_DAYS", 14, 14);
-  const model =
-    env.HB_AI_MODEL ||
-    env.AI_SALES_AGENT_MODEL ||
-    env.REAL_ESTATE_ASSISTANT_MODEL ||
-    "gpt-4o-mini";
+  const model = env.HB_AI_SCREENING_MODEL || env.HB_AI_MODEL || "gpt-4o-mini";
+  const budget = Number(env.HB_AI_MONTHLY_BUDGET_USD ?? 5);
+  const mode = env.HB_AI_MODE ?? "hybrid";
   return {
     daily,
     days,
@@ -36,6 +35,12 @@ export function config(env = process.env) {
     cron: env.HB_CRON_ENABLED === "true" && !!env.CRON_SECRET,
     ai: env.HB_AI_ENABLED === "true" && !!env.OPENAI_API_KEY,
     model,
+    advancedModel: env.HB_AI_ADVANCED_MODEL || "gpt-6.3-astra",
+    mode: modes.includes(mode) ? mode : "disabled",
+    threshold: Math.max(50, limit("HB_AI_ADVANCED_THRESHOLD", 75, 100)),
+    screeningLimit: limit("HB_AI_DAILY_SCREENING_LIMIT", 20, 1000),
+    advancedLimit: limit("HB_AI_DAILY_ADVANCED_LIMIT", 5, 1000),
+    budget: Number.isFinite(budget) ? Math.min(5, Math.max(0, budget)) : 0,
   };
 }
 

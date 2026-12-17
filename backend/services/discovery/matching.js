@@ -1,5 +1,5 @@
 import { evaluate } from "./analysis.js";
-import { DAY } from "./provider.js";
+import { DAY, hash } from "./provider.js";
 import { canonical, layout } from "./inventory.js";
 
 export { inventory, inventoryRow } from "./inventory.js";
@@ -52,14 +52,33 @@ function pricedUnit(p, a) {
   return null;
 }
 
+// The model may rank only server-matched units. Changed or expired listings lose the ranking.
+export const optionKey = (p) =>
+  hash(
+    JSON.stringify([
+      p.id,
+      p.price,
+      p.currency,
+      p.area,
+      p.rooms,
+      p.type,
+      p.expires,
+    ]),
+  );
 export function matches(o, properties) {
   if (!evaluate(o).qualified) return [];
   const a = { ...o.analysis, ...o.requirements };
+  const districts = o.requirements?.district
+    ? [o.requirements.district]
+    : a.preferredDistricts?.length
+      ? a.preferredDistricts
+      : a.district
+        ? [a.district]
+        : [];
   const budget = a.budgetMin != null || a.budgetMax != null;
   const attributes = [
     "country",
     "city",
-    "district",
     "neighborhood",
     "paymentTerms",
     "deliveryStatus",
@@ -72,7 +91,7 @@ export function matches(o, properties) {
       a.propertyType ||
       a.minArea ||
       a.city ||
-      a.district ||
+      districts.length ||
       a.neighborhood ||
       a.country
     )
@@ -89,6 +108,14 @@ export function matches(o, properties) {
       )
         return [];
       const reasons = ["Sale", "Availability checked"];
+      if (districts.length) {
+        if (
+          !p.district ||
+          !districts.some((d) => canonical(d) === canonical(p.district))
+        )
+          return [];
+        reasons.push("district");
+      }
       for (const key of attributes) {
         if (!a[key]) continue;
         if (!p[key] || canonical(p[key]) !== canonical(a[key])) return [];
@@ -99,8 +126,11 @@ export function matches(o, properties) {
       if (budget) reasons.push("Price in " + unit.currency);
       for (const key of ["propertyType", "rooms", "minArea"])
         if (a[key]) reasons.push(key);
-      return [{ ...p, ...unit, reasons, missing: [], percentage: 100 }];
+      const match = { ...p, ...unit, reasons, missing: [], percentage: 100 };
+      const index = o.rankingKeys?.indexOf(optionKey(match)) ?? -1;
+      return [{ ...match, astraRank: index < 0 ? null : index + 1 }];
     })
+    .sort((a, b) => (a.astraRank ?? Infinity) - (b.astraRank ?? Infinity))
     .slice(0, 5);
 }
 

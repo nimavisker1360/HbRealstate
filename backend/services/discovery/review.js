@@ -90,6 +90,22 @@ export async function review(c, id, body, actor) {
       event.consultant = body.consultant;
       break;
     }
+    case "potential":
+    case "pending":
+    case "followup":
+      check(
+        !assessment.excluded &&
+          !o.possibleDuplicate &&
+          (action === "pending" ||
+            !["Rejected", "Duplicate"].includes(o.status)),
+      );
+      patch.workflow = {
+        potential: "Potential buyer",
+        pending: "Pending review",
+        followup: "Follow-up",
+      }[action];
+      if (action === "pending") patch.status = "Pending";
+      break;
     case "verify":
       check(
         body.checked === true && !assessment.excluded,
@@ -104,13 +120,16 @@ export async function review(c, id, body, actor) {
         patch.publishedAt = new Date(body.publishedAt);
       }
       patch.status = "Verified";
+      patch.workflow = "Verified buyer";
       event.checked = true;
       break;
     case "duplicate":
       patch.status = "Duplicate";
+      patch.workflow = "Duplicate";
       break;
     case "reject":
       patch.status = "Rejected";
+      patch.workflow = "Rejected";
       break;
     case "convert": {
       check(
@@ -169,6 +188,7 @@ export async function review(c, id, body, actor) {
         );
       event.permission = permission;
       patch.crmId = String(_id);
+      patch.workflow = "Converted to CRM";
       break;
     }
     default:

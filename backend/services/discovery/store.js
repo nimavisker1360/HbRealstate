@@ -1,6 +1,7 @@
 import { check, config, dayKey, DAY, hash } from "./provider.js";
 import { weights, safeUrl } from "./analysis.js";
 import { allocation, seeds, sources, permittedDomains } from "./templates.js";
+import { policy, validatePolicy } from "./hybrid.js";
 import { randomUUID } from "node:crypto";
 
 const names = {
@@ -49,11 +50,8 @@ export function defaults(cfg = config()) {
     domains: ["expat.com", "expatforum.com", "reddit.com", "facebook.com"],
     sources: Object.keys(sources),
     retention: 90,
-    budget: 5,
+    budget: cfg.budget,
     aiEnabled: true,
-    pricedModel: cfg.model,
-    inputRate: cfg.model === "gpt-4o-mini" ? 0.15 : 0,
-    outputRate: cfg.model === "gpt-4o-mini" ? 0.6 : 0,
   };
 }
 async function setup(c) {
@@ -141,10 +139,7 @@ export function validateSettings(s, cfg) {
       typeof s.aiEnabled === "boolean" &&
       Number.isInteger(s.retention) &&
       number(s.retention, 365) &&
-      s.retention >= 1 &&
-      number(s.budget) &&
-      number(s.inputRate) &&
-      number(s.outputRate),
+      s.retention >= 1,
   );
   return {
     weights: entries(s.weights, weights),
@@ -153,11 +148,7 @@ export function validateSettings(s, cfg) {
     sources: s.sources,
     partners: s.partners,
     retention: s.retention,
-    budget: s.budget,
-    aiEnabled: s.aiEnabled,
-    inputRate: s.inputRate,
-    outputRate: s.outputRate,
-    pricedModel: cfg.model,
+    ...validatePolicy(s, cfg),
   };
 }
 export async function transition(
@@ -191,7 +182,7 @@ export async function transition(
       start: now,
       end: new Date(+now + cfg.days * DAY),
       cap: cfg.total,
-      aiCap: cfg.days * 20,
+      aiCap: cfg.days * (cfg.screeningLimit + cfg.advancedLimit),
       startedBy: actor,
     });
   }
@@ -296,28 +287,60 @@ export async function reserveSearch(
   );
   check(s, "Quota reached, duplicate request or inactive pilot", 409);
 }
-export async function reserveAI(c, owner, settings, amount, now = new Date()) {
+export async function reserveAI(
+  c,
+  owner,
+  settings,
+  amount,
+  now = new Date(),
+  stage = "screening",
+  key,
+  cfg = config(),
+) {
+  const p = policy(settings, cfg);
+  if (
+    !Number.isSafeInteger(amount) ||
+    amount <= 0 ||
+    !["hybrid", stage].includes(p.mode)
+  )
+    return null;
   const day = dayKey(now),
-    cost = "cost." + day.slice(0, 7),
-    n = "candidates." + day;
+    cost = "cost." + day.slice(0, 7);
+  // Preserve the pre-upgrade screening counter and shared monthly ledger.
+  const n = (stage === "advanced" ? "advancedCalls." : "candidates.") + day;
+  const slot = key && "aiAttempts." + key;
   const result = await c.state.updateOne(
     {
       ...active(owner, now),
       "settings.aiEnabled": true,
+      ...(key ? { [slot]: { $exists: false } } : {}),
       $expr: {
         $and: [
-          lt(n, 20),
+          lt(n, {
+            $min: [
+              p[stage + "Limit"],
+              { $ifNull: ["$settings." + stage + "Limit", p[stage + "Limit"]] },
+            ],
+          }),
           lt("aiTotal", "$aiCap"),
           {
             $lte: [
               { $add: [{ $ifNull: ["$" + cost, 0] }, amount] },
-              { $multiply: ["$settings.budget", 1e9] },
+              {
+                $min: [
+                  Math.floor(p.budget * 1e9),
+                  { $multiply: ["$settings.budget", 1e9] },
+                ],
+              },
             ],
           },
         ],
       },
     },
-    { $inc: { [cost]: amount, [n]: 1, aiTotal: 1 } },
+    {
+      $inc: { [cost]: amount, [n]: 1, aiTotal: 1 },
+      ...(key ? { $set: { [slot]: true } } : {}),
+    },
   );
   return result.modifiedCount ? cost : null;
 }

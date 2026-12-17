@@ -30,7 +30,8 @@ import {
   refreshAccount,
   runSearch,
 } from "../services/discovery/jobs.js";
-import { analyze } from "../services/discovery/ai.js";
+import { analyze, checkModel } from "../services/discovery/ai.js";
+import { stages, nextStage, policy } from "../services/discovery/hybrid.js";
 import { review } from "../services/discovery/review.js";
 import {
   confirmAvailability,
@@ -111,6 +112,12 @@ export function createDiscoveryRouter({
       b = req.body,
       cfg = config();
     check(b && typeof b === "object" && !Array.isArray(b));
+    if (action === "details") {
+      const record = await c.results.findOne({ _id: validId(b.id) });
+      check(record, "Unknown result", 404);
+      const { screening, advanced, history } = record;
+      return res.json({ screening, advanced, history });
+    }
     if (["stop", "pause", "resume", "start"].includes(action)) {
       await transition(c, action, cfg, new Date(), actor);
       await log(c, actor, action);
@@ -187,6 +194,13 @@ export function createDiscoveryRouter({
             action === "continue",
           );
           break;
+        case "models":
+          await limit(c, actor + "models", 6);
+          await Promise.all(
+            stages.map((stage) => checkModel(c, cfg, stage, true)),
+          );
+          break;
+        case "analyze":
         case "reanalyze": {
           const o = await c.results.findOne({ _id: validId(b.id) });
           check(
@@ -195,9 +209,22 @@ export function createDiscoveryRouter({
               ["Pending", "Verified"].includes(o.status),
             "Record or pilot inactive",
           );
+          const stage =
+            action === "reanalyze"
+              ? "advanced"
+              : nextStage(o, policy(state.settings, cfg));
           check(
-            await analyze(c, owner, o, state.settings, cfg),
-            "AI unavailable, budget exhausted or analysis failed",
+            stage &&
+              (await analyze(
+                c,
+                owner,
+                o,
+                state.settings,
+                cfg,
+                undefined,
+                stage,
+              )),
+            "Already processed, ineligible, unavailable or over limit. Check AI usage.",
             409,
           );
           break;
@@ -216,7 +243,7 @@ export function createDiscoveryRouter({
           );
           if (b.available)
             check(
-                (await inventory(c)).some((p) => p.id === b.id && p.canConfirm),
+              (await inventory(c)).some((p) => p.id === b.id && p.canConfirm),
               "Listing not available",
             );
           await confirmAvailability(
@@ -255,15 +282,13 @@ export function createDiscoveryRouter({
   router.use((err, req, res, _next) => {
     const known = err instanceof DiscoveryError;
     const status = known ? err.status : err.status === 401 ? 401 : 500;
-    res
-      .status(status)
-      .json({
-        message: known
-          ? err.message
-          : status === 401
-            ? "Unauthorized"
-            : "Discovery request failed",
-      });
+    res.status(status).json({
+      message: known
+        ? err.message
+        : status === 401
+          ? "Unauthorized"
+          : "Discovery request failed",
+    });
   });
   return router;
 }

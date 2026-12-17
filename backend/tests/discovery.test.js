@@ -3,7 +3,13 @@ import assert from "node:assert/strict";
 import express from "express";
 import { MongoClient, ObjectId } from "mongodb";
 import { MongoMemoryServer } from "mongodb-memory-server-core";
-import { config, account, hash, DAY } from "../services/discovery/provider.js";
+import {
+  config,
+  account,
+  hash,
+  DAY,
+  dayKey,
+} from "../services/discovery/provider.js";
 import {
   init,
   locked,
@@ -34,7 +40,8 @@ import {
   inventoryRow,
   matches,
 } from "../services/discovery/matching.js";
-import { runSearch, storeResults } from "../services/discovery/jobs.js";
+import { batch, runSearch, storeResults } from "../services/discovery/jobs.js";
+import { schemaFor } from "../services/discovery/classification.js";
 import { analyze } from "../services/discovery/ai.js";
 import { review } from "../services/discovery/review.js";
 import { dashboard } from "../services/discovery/dashboard.js";
@@ -59,6 +66,14 @@ const analysis = {
   requiresVerification: true,
   reason: "Explicit request",
 };
+const mockScreen = {
+  ...Object.fromEntries(schemaFor("screening").required.map((k) => [k, null])),
+  ...analysis,
+  classification: "AGENT_SEEKER",
+  language: "en",
+  score: 80,
+  evidence: "Looking for an agent",
+};
 const result = candidate(post, q, settings);
 const provider = { remaining: 242, renewal: null };
 before(async () => {
@@ -69,6 +84,7 @@ before(async () => {
   process.env.SERPAPI_API_KEY = "mock";
   process.env.OPENAI_API_KEY = "mock";
   process.env.HB_AI_MODEL = cfg.model;
+  process.env.HB_AI_MODE = "screening";
   process.env.HB_CRON_ENABLED = "false";
   client = await MongoClient.connect(mongo.getUri());
   router = (await import("../routes/discoveryRoute.js")).createDiscoveryRouter;
@@ -221,7 +237,7 @@ test("structured buyer classification, usage reconciliation and score", async ()
       async (payload) => {
         assert.doesNotMatch(JSON.stringify(payload), /555|facebook.com/);
         return {
-          choices: [{ message: { content: JSON.stringify(analysis) } }],
+          choices: [{ message: { content: JSON.stringify(mockScreen) } }],
           usage: { prompt_tokens: 100, completion_tokens: 50 },
         };
       },
@@ -694,9 +710,11 @@ test("active admin API from activation through search, AI, history and pause wit
       return Response.json({ total_searches_left: 8, api_key: "hidden" });
     if (path === "/search.json")
       return Response.json({ organic_results: [post] });
+    if (path === "/v1/models/gpt-4o-mini")
+      return Response.json({ id: "gpt-4o-mini" });
     if (path === "/v1/chat/completions")
       return Response.json({
-        choices: [{ message: { content: JSON.stringify(analysis) } }],
+        choices: [{ message: { content: JSON.stringify(mockScreen) } }],
         usage: { prompt_tokens: 1340, completion_tokens: 200 },
       });
     throw Error("Unexpected provider");
@@ -721,6 +739,7 @@ test("active admin API from activation through search, AI, history and pause wit
     assert.deepEqual(calls, [
       "/account.json",
       "/search.json",
+      "/v1/models/gpt-4o-mini",
       "/v1/chat/completions",
     ]);
   } finally {
@@ -805,4 +824,428 @@ test("Maps opt-in, shared limit and separate storage", async () => {
   assert.equal((await current(c)).total, 1);
   assert.equal((await c.partners.findOne()).website, null);
   assert.equal(await c.results.countDocuments(), 0);
+});
+const deepReply = {
+  ...mockScreen,
+  suitableOptions: [],
+  professionalAgent: false,
+  misleadingAd: false,
+  preferredDistricts: ["Üsküdar", "Şişli"],
+  readiness: "Review timeline",
+  commercialRelevance: "Residential purchase",
+  missingInformation: "Budget",
+  nextAction: "Confirm dates",
+  responseDraft: "When do you plan to move?",
+};
+const responsesResult = (output = deepReply) => ({
+  status: "completed",
+  output: [
+    {
+      type: "message",
+      content: [{ type: "output_text", text: JSON.stringify(output) }],
+    },
+  ],
+  usage: {
+    input_tokens: 1100,
+    output_tokens: 380,
+    input_tokens_details: { cached_tokens: 400, cache_write_tokens: 200 },
+    output_tokens_details: { reasoning_tokens: 120 },
+  },
+});
+
+test("hybrid integration ranks pending candidates and preserves both outputs and manual workflow", async () => {
+  const c = await pilot(),
+    real = global.fetch;
+  const orig = process.env.HB_AI_MODE;
+  process.env.HB_AI_MODE = "hybrid";
+  process.env.HB_AI_ENABLED = "true";
+  const calls = [];
+  global.fetch = async (url, options) => {
+    const path = new URL(url).pathname;
+    calls.push(path);
+    if (path.startsWith("/v1/models/"))
+      return Response.json({ id: path.split("/").pop() });
+    const body = JSON.parse(options.body);
+    assert.equal(body.store, false);
+    if (path === "/v1/chat/completions") {
+      assert.equal(body.response_format.json_schema.strict, true);
+      const score = body.messages[1].content.includes("villa") ? 92 : 80;
+      return Response.json({
+        choices: [
+          { message: { content: JSON.stringify({ ...mockScreen, score }) } },
+        ],
+        usage: { prompt_tokens: 550, completion_tokens: 200 },
+      });
+    }
+    assert.equal(path, "/v1/responses");
+    assert.equal(body.text.format.strict, true);
+    assert.equal(body.model, "gpt-6.3-astra");
+    assert.equal(body.reasoning.effort, "low");
+    assert.match(body.input, /villa/);
+    assert.doesNotMatch(body.input, /555|facebook|example.com|@/);
+    return Response.json(responsesResult());
+  };
+  try {
+    const configOne = { ...cfg, advancedLimit: 1 };
+    await storeResults(
+      c,
+      q,
+      settings,
+      [
+        post,
+        {
+          ...post,
+          title: "Private villa needed",
+          snippet: "Can anyone help buy a villa near Esenyurt?",
+          link: post.link.replace("123", "321"),
+        },
+      ],
+      "jobs",
+    );
+    const run = () =>
+      locked(c, (owner) =>
+        batch(c, owner, configOne, "tester", Date.now() + 48000, false),
+      );
+    assert.equal((await run()).classified, 3);
+    assert.equal((await run()).classified, 0);
+    assert.equal(calls.filter((p) => p === "/v1/responses").length, 1);
+    const d = await dashboard(c);
+    assert.equal(d.metrics.pendingAdvanced, 1);
+    assert.ok(d.results.every((x) => !x.history && !x.advanced));
+    const analyzed = await c.results.findOne({ advanced: { $exists: true } });
+    assert.equal(analyzed.history.length, 2);
+    assert.equal(analyzed.screening.score, 92);
+    assert.equal(analyzed.advanced.nextAction, "Confirm dates");
+    assert.equal(analyzed.status, "Pending");
+    assert.equal(d.usage.models[1].totals.reasoning, 120);
+    assert.equal(d.metrics.verified, 0);
+    assert.ok(d.usage.models[1].lastSuccess);
+    assert.equal(await c.db.collection("ContactMessage").countDocuments(), 0);
+    for (const [action, workflow] of [
+      ["potential", "Potential buyer"],
+      ["followup", "Follow-up"],
+      ["pending", "Pending review"],
+    ]) {
+      await review(c, analyzed._id, { action }, "tester");
+      assert.equal(
+        (await c.results.findOne({ _id: analyzed._id })).workflow,
+        workflow,
+      );
+    }
+    await review(
+      c,
+      analyzed._id,
+      { action: "verify", checked: true },
+      "tester",
+    );
+    await review(
+      c,
+      analyzed._id,
+      { action: "requirements", requirements: { city: "Istanbul" } },
+      "tester",
+    );
+    const revised = await c.results.findOne({ _id: analyzed._id });
+    await locked(c, async (owner) => {
+      assert.equal(
+        await analyze(
+          c,
+          owner,
+          revised,
+          settings,
+          cfg,
+          async () => responsesResult(),
+          "advanced",
+        ),
+        true,
+      );
+      assert.equal(
+        await analyze(
+          c,
+          owner,
+          revised,
+          settings,
+          cfg,
+          async () => responsesResult(),
+          "advanced",
+        ),
+        false,
+      );
+    });
+    const after = await c.results.findOne({ _id: analyzed._id });
+    assert.equal(after.history.length, 3);
+    assert.equal(after.status, "Verified");
+  } finally {
+    global.fetch = real;
+    process.env.HB_AI_MODE = orig;
+    process.env.HB_AI_ENABLED = "false";
+  }
+});
+
+test("parallel fingerprint claims, errors and ambiguous timeouts cannot double charge", async () => {
+  const c = await pilot();
+  await c.results.insertOne({ ...result });
+  let calls = 0;
+  await locked(c, async (owner) => {
+    const send = async () => {
+      calls++;
+      throw Object.assign(new Error("timed out"), { name: "TimeoutError" });
+    };
+    await Promise.all(
+      Array.from({ length: 10 }, () =>
+        analyze(c, owner, result, settings, cfg, send),
+      ),
+    );
+    assert.equal(calls, 1);
+    const r = await c.ai.findOne();
+    assert.equal(r.amount, r.reserved);
+    assert.equal(r.status, "Failed");
+    assert.equal(await analyze(c, owner, result, settings, cfg, send), false);
+    assert.equal(calls, 1);
+    const bad = async () => ({
+      ...responsesResult(),
+      output: [
+        {
+          type: "message",
+          content: [{ type: "output_text", text: "{invalid" }],
+        },
+      ],
+    });
+    assert.equal(
+      await analyze(c, owner, result, settings, cfg, bad, "advanced"),
+      false,
+    );
+    assert.equal((await c.results.findOne()).advanced, undefined);
+    const failed = await c.ai.findOne({ stage: "advanced" });
+    assert.ok(failed.reported && failed.amount < failed.reserved);
+    const d = await dashboard(c);
+    assert.equal(
+      Math.round(d.usage.monthlyCost * 1e9),
+      r.amount + failed.amount,
+    );
+  });
+});
+
+test("unavailable Astra stays queued, no substitution and no paid request", async () => {
+  const c = await pilot(),
+    real = global.fetch;
+  const calls = [];
+  global.fetch = async (url, options) => {
+    calls.push([url, options.method]);
+    return Response.json({ error: { message: "not found" } }, { status: 404 });
+  };
+  try {
+    await c.results.insertOne({ ...result, screening: mockScreen, analysis });
+    await locked(c, (owner) =>
+      batch(c, owner, cfg, "tester", Date.now() + 48000, false),
+    );
+    const d = await dashboard(c);
+    assert.equal(d.metrics.pendingAdvanced, 1);
+    assert.equal(d.usage.models[1].status.available, false);
+    assert.equal(d.ai.length, 0);
+    assert.deepEqual(calls, [
+      ["https://api.openai.com/v1/models/gpt-6.3-astra", "GET"],
+    ]);
+    assert.doesNotMatch(JSON.stringify(d), /Bearer|apiKey|OPENAI_API_KEY/);
+  } finally {
+    global.fetch = real;
+  }
+});
+
+test("parallel model limits and shared budget stop atomically with all warning levels", async () => {
+  const c = await pilot(),
+    month = dayKey().slice(0, 7);
+  await locked(c, async (owner) => {
+    const outcomes = await Promise.all(
+      Array.from({ length: 15 }, () =>
+        reserveAI(
+          c,
+          owner,
+          settings,
+          100,
+          new Date(),
+          "advanced",
+          undefined,
+          cfg,
+        ),
+      ),
+    );
+    assert.equal(outcomes.filter(Boolean).length, 5);
+    for (const n of [50, 75, 90, 100]) {
+      await c.state.updateOne(
+        { _id: "pilot" },
+        { $set: { ["cost." + month]: n * 5e7 } },
+      );
+      assert.equal((await dashboard(c)).usage.warnings.at(-1), n);
+    }
+    assert.equal(await reserveAI(c, owner, settings, 1), null);
+    await c.state.updateOne(
+      { _id: "pilot" },
+      { $set: { ["cost." + month]: 5e9 - 100, advancedCalls: {} } },
+    );
+    const competing = await Promise.all(
+      ["advanced", "screening"].map((stage) =>
+        reserveAI(c, owner, settings, 100, new Date(), stage, undefined, cfg),
+      ),
+    );
+    assert.equal(competing.filter(Boolean).length, 1);
+    assert.equal((await dashboard(c)).usage.remaining, 0);
+  });
+});
+
+test("all new actions enforce the active-admin gate, with no provider requests", async () => {
+  const server = express();
+  server.use(express.json());
+  server.use(
+    router({
+      jwt: (_req, _res, next) => next(),
+      admin: (req, _res, next) => {
+        req.adminUser = {
+          id: "012345678901234567890123",
+          role: "ADMIN",
+          status: "SUSPENDED",
+        };
+        next();
+      },
+      connect: () => {
+        throw Error("Unauthorized database access");
+      },
+    }),
+  );
+  const http = server.listen(0, "127.0.0.1");
+  await new Promise((resolve) => http.once("listening", resolve));
+  try {
+    for (const path of ["models", "analyze", "reanalyze", "settings"]) {
+      const r = await fetch(
+        "http://127.0.0.1:" + http.address().port + "/" + path,
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: "{}",
+        },
+      );
+      assert.equal(r.status, 403);
+    }
+  } finally {
+    http.close();
+  }
+});
+test("Astra receives only confirmed, compatible options, without identities, and ranking expires", async () => {
+  const c = await pilot();
+  const confirmed = { ...home, _id: new ObjectId() };
+  const other = { ...confirmed, _id: new ObjectId(), price: 999999 };
+  await c.db.collection("Residency").insertMany([confirmed, other]);
+  await confirmAvailability(
+    c,
+    String(confirmed._id),
+    "tester",
+    true,
+    "apartment",
+  );
+  const o = {
+    ...result,
+    analysis: { ...analysis, propertyType: "apartment" },
+    screening: mockScreen,
+  };
+  await c.results.insertOne(o);
+  await locked(c, (owner) =>
+    analyze(
+      c,
+      owner,
+      o,
+      settings,
+      cfg,
+      async (body) => {
+        const data = JSON.parse(body.input);
+        assert.equal(data.options.length, 1);
+        assert.equal(data.options[0].price, home.price);
+        assert.ok(!body.input.includes(String(confirmed._id)));
+        return responsesResult({
+          ...deepReply,
+          suitableOptions: ["P0"],
+          propertyType: "apartment",
+        });
+      },
+      "advanced",
+    ),
+  );
+  const updated = await c.results.findOne();
+  assert.equal(matches(updated, await inventory(c))[0].astraRank, 1);
+  await confirmAvailability(c, String(confirmed._id), "tester", false);
+  assert.deepEqual(matches(updated, await inventory(c)), []);
+});
+
+test("active admin can check both models and read details while idle, but never infer", async () => {
+  const db = client.db("idleAdmin");
+  const c = await init(db);
+  await c.results.insertOne({
+    ...result,
+    history: [{ stage: "screening", output: mockScreen }],
+    screening: mockScreen,
+  });
+  const server = express();
+  server.use(express.json());
+  server.use(
+    router({
+      jwt: (_req, _res, next) => next(),
+      admin: (req, _res, next) => {
+        req.adminUser = {
+          id: "012345678901234567890123",
+          role: "ADMIN",
+          status: "ACTIVE",
+        };
+        next();
+      },
+      connect: async () => db,
+    }),
+  );
+  const http = server.listen(0, "127.0.0.1");
+  await new Promise((resolve) => http.once("listening", resolve));
+  const real = global.fetch,
+    calls = [];
+  global.fetch = async (url, options) => {
+    calls.push(options.method);
+    return Response.json({ id: url.split("/").pop() });
+  };
+  const action = (path, body = { id: result._id }) =>
+    real("http://127.0.0.1:" + http.address().port + "/" + path, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    });
+  try {
+    assert.equal((await action("models")).status, 200);
+    assert.equal((await (await action("details")).json()).history.length, 1);
+    assert.equal((await action("analyze")).status, 400);
+    assert.equal((await action("reanalyze")).status, 400);
+    assert.equal(
+      (
+        await action("settings", {
+          version: 0,
+          settings: { ...settings, budget: 10 },
+        })
+      ).status,
+      400,
+    );
+    assert.equal(
+      (
+        await action("settings", {
+          version: 0,
+          settings: {
+            ...settings,
+            mode: "hybrid",
+            advancedLimit: 3,
+            threshold: 82,
+          },
+        })
+      ).status,
+      200,
+    );
+    const state = await current(c);
+    assert.equal(state.status, "Idle");
+    assert.equal(state.settings.threshold, 82);
+    assert.deepEqual(calls, ["GET", "GET"]);
+  } finally {
+    http.close();
+    global.fetch = real;
+  }
 });
