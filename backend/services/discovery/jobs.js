@@ -227,6 +227,7 @@ export async function batch(
         await c.results
           .find({
             status: "Pending",
+            liveId: null,
             block: null,
             possibleDuplicate: null,
             crmId: null,

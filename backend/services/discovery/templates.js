@@ -198,15 +198,19 @@ export function paramsFor(q, settings, page = 0) {
   };
 }
 export function permittedDomains(settings) {
-  return settings.domains.filter((d) =>
-    Object.entries(sources).every(([source, path]) => {
-      const domain = path.split("/")[0];
-      return (
-        !domain ||
-        settings.sources.includes(source) ||
-        !(d === domain || d.endsWith("." + domain))
-      );
-    }),
+  return settings.domains.filter(
+    (d) =>
+      !/(^|\.)(instagram\.com|instagr\.am|ig\.me|telegram\.(org|me|dog|com)|t\.me|telegra\.ph)$/i.test(
+        d,
+      ) &&
+      Object.entries(sources).every(([source, path]) => {
+        const domain = path.split("/")[0];
+        return (
+          !domain ||
+          settings.sources.includes(source) ||
+          !(d === domain || d.endsWith("." + domain))
+        );
+      }),
   );
 }
 export function dailyPlan(queries, settings, day) {

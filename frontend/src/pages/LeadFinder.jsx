@@ -4,6 +4,7 @@ import { Modal, Skeleton, Loader } from "@mantine/core";
 import { toast } from "react-toastify";
 import {
   FiGrid,
+  FiRadio,
   FiSearch,
   FiList,
   FiStar,
@@ -30,7 +31,9 @@ import {
   Matches,
   Start,
 } from "./finder/Forms";
+import Live from "./finder/Live";
 import "./finder/style.css";
+import "./finder/live.css";
 
 const icons = [
   FiGrid,
@@ -78,7 +81,7 @@ export default function LeadFinder() {
   const {
     userDetails: { token },
   } = useContext(UserDetailContext);
-  const [tab, setTab] = useState(0),
+  const [tab, setTab] = useState(() => window.location.hash === "#live" ? "live" : 0),
     [data, setData] = useState(null),
     [error, setError] = useState(""),
     [busy, setBusy] = useState(false);
@@ -183,6 +186,11 @@ export default function LeadFinder() {
     usage.monthly < cfg.monthly &&
     metrics.searches < pilot.cap;
   const go = (i, ids = null) => {
+    window.history.replaceState(
+      window.history.state,
+      "",
+      window.location.pathname + window.location.search + (i === "live" ? "#live" : ""),
+    );
     setTab(i);
     setGroup("All");
     setScope(ids);
@@ -232,6 +240,13 @@ export default function LeadFinder() {
         <Link to="/admin">← HB Admin</Link>
         <h2>AI Lead Finder</h2>
         <nav>
+          <button
+            aria-current={tab === "live" ? "page" : undefined}
+            onClick={() => go("live")}
+          >
+            <FiRadio />
+            {tr("Live Buyer Discovery")}
+          </button>
           {navigation.map((name, i) => {
             const Icon = icons[i];
             return (
@@ -251,9 +266,9 @@ export default function LeadFinder() {
         <div className="lf-row lf-top">
           <div>
             <small>HB Real Estate · Europe/Istanbul</small>
-            <h1>{tr(navigation[tab])}</h1>
+            <h1>{tr(tab === "live" ? "Live Buyer Discovery" : navigation[tab])}</h1>
           </div>
-          <div className="lf-row">
+          {tab !== "live" && <div className="lf-row">
             <Tag value={pilot.status} />
             {busy ? (
               <Loader size="sm" />
@@ -288,8 +303,11 @@ export default function LeadFinder() {
                 {tr("Emergency stop")}
               </button>
             )}
-          </div>
+          </div>}
         </div>
+        {tab === "live" ? (
+          <Live data={data} request={request} refresh={refresh} />
+        ) : <>
         <div className="lf-strip">
           <span>
             Today{" "}
@@ -623,6 +641,7 @@ export default function LeadFinder() {
             />
           )}
         </fieldset>
+        </>}
       </main>
       <Modal
         opened={!!dialog}

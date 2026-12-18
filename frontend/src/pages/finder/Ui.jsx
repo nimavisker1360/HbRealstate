@@ -86,7 +86,11 @@ export function Field({
   const args = {
     value: value ?? "",
     onChange: (e) =>
-      onChange(type === "number" ? Number(e.target.value) : e.target.value),
+      onChange(
+        type === "number" && e.target.value !== ""
+          ? Number(e.target.value)
+          : e.target.value,
+      ),
     ...rest,
   };
   return (

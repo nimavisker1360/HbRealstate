@@ -15,6 +15,8 @@ const names = {
   ai: "HBAIUsage",
   logs: "HBActivityLogs",
   rates: "HBDiscoveryRates",
+  liveRuns: "HBLiveDiscoveryRuns",
+  liveQueries: "HBLiveDiscoveryQueries",
 };
 export function collections(db) {
   return {
@@ -36,15 +38,18 @@ export function init(db) {
     );
   return initialized.get(db);
 }
-export function defaults(cfg = config()) {
-  const daily = { ...allocation };
+export function cappedAllocation(cfg, requested = allocation) {
+  const daily = { ...requested };
   let remaining = cfg.daily;
   for (const k of Object.keys(daily)) {
     daily[k] = Math.min(daily[k], remaining);
     remaining -= daily[k];
   }
+  return daily;
+}
+export function defaults(cfg = config()) {
   return {
-    allocation: daily,
+    allocation: cappedAllocation(cfg),
     weights,
     partners: false,
     domains: ["expat.com", "expatforum.com", "reddit.com", "facebook.com"],
@@ -63,6 +68,12 @@ async function setup(c) {
       c[k].createIndex({ status: 1, createdAt: 1 }),
     ),
     c.queries.createIndex({ enabled: 1, language: 1 }),
+    c.liveQueries.createIndex({ position: 1, _id: 1 }),
+    c.liveRuns.createIndex({ expires: 1 }, { expireAfterSeconds: 0 }),
+    c.liveRuns.createIndex({ createdAt: -1 }),
+    c.jobs.createIndex({ liveId: 1, createdAt: 1 }),
+    c.results.createIndex({ liveId: 1, firstJob: 1 }),
+    c.ai.createIndex({ liveId: 1, result: 1 }),
     c.results.createIndex({ fingerprint: 1 }),
     c.reviews.createIndex({ result: 1 }),
     c.rates.createIndex({ expires: 1 }, { expireAfterSeconds: 0 }),
@@ -240,6 +251,7 @@ export async function reserveSearch(
   cfg,
   account,
   now = new Date(),
+  live,
 ) {
   const day = dayKey(now),
     month = day.slice(0, 7);
@@ -259,14 +271,17 @@ export async function reserveSearch(
   };
   const s = await c.state.findOneAndUpdate(
     {
-      ...active(owner, now),
+      ...(live
+        ? liveGuard(owner, now, live)
+        : { ...active(owner, now), total: { $lt: cfg.total } }),
       [slot]: { $exists: false },
-      total: { $lt: cfg.total },
       $expr: {
         $and: [
           lt(d, cfg.daily),
           lt(m, cfg.monthly),
-          { $lt: ["$total", "$cap"] },
+          live
+            ? lt("live.searches", live.plan.queries.length)
+            : { $lt: ["$total", "$cap"] },
           { $gt: [remaining, 0] },
         ],
       },
@@ -276,7 +291,12 @@ export async function reserveSearch(
         $set: {
           [d]: { $add: [{ $ifNull: ["$" + d, 0] }, 1] },
           [m]: { $add: [{ $ifNull: ["$" + m, 0] }, 1] },
-          total: { $add: ["$total", 1] },
+          ...(live
+            ? {
+                "live.searches": { $add: ["$live.searches", 1] },
+                "live.pending": { key, stage: "search" },
+              }
+            : { total: { $add: ["$total", 1] } }),
           [slot]: true,
           [balance]: { $subtract: [remaining, 1] },
           estimatedRemaining: { $subtract: [remaining, 1] },
@@ -286,6 +306,19 @@ export async function reserveSearch(
     { returnDocument: "after" },
   );
   check(s, "Quota reached, duplicate request or inactive pilot", 409);
+}
+export function liveGuard(owner, now, live) {
+  check(live.plan.day === dayKey(now), "Confirmation expired", 409);
+  return {
+    _id: "pilot",
+    owner,
+    until: { $gt: now },
+    "live.id": live.id,
+    "live.revision": live.revision,
+    "live.active": true,
+    "live.cancelled": false,
+    version: live.plan.version,
+  };
 }
 export async function reserveAI(
   c,
@@ -332,6 +365,30 @@ export async function reserveEvaluation(
   );
 }
 
+export function reserveLiveAI(
+  c,
+  owner,
+  settings,
+  amount,
+  now,
+  stage,
+  key,
+  cfg,
+  live,
+) {
+  return reserveQuota(
+    c,
+    owner,
+    settings,
+    amount,
+    now,
+    stage,
+    key,
+    cfg,
+    false,
+    live,
+  );
+}
 async function reserveQuota(
   c,
   owner,
@@ -342,6 +399,7 @@ async function reserveQuota(
   key,
   cfg,
   evaluation,
+  live,
 ) {
   const p = policy(settings, cfg);
   if (
@@ -356,23 +414,32 @@ async function reserveQuota(
   const n = (stage === "advanced" ? "advancedCalls." : "candidates.") + day;
   const slot =
     key && (evaluation ? "buyerEvalV1.attempts." : "aiAttempts.") + key;
-  const counters = evaluation
-    ? { "buyerEvalV1.amount": amount, ["buyerEvalV1." + stage]: 1 }
-    : { aiTotal: 1 };
-  const guard = evaluation
-    ? { _id: "pilot", owner, until: { $gt: now }, status: "Idle" }
-    : active(owner, now);
-  const scopeLimits = evaluation
+  const counters = live
+    ? { "live.spent": amount, ["live." + stage]: 1 }
+    : evaluation
+      ? { "buyerEvalV1.amount": amount, ["buyerEvalV1." + stage]: 1 }
+      : { aiTotal: 1 };
+  const guard = live
+    ? liveGuard(owner, now, live)
+    : evaluation
+      ? { _id: "pilot", owner, until: { $gt: now }, status: "Idle" }
+      : active(owner, now);
+  const scopeLimits = live
     ? [
-        lt("buyerEvalV1." + stage, stage === "advanced" ? 5 : 20),
-        {
-          $lte: [
-            { $add: [{ $ifNull: ["$buyerEvalV1.amount", 0] }, amount] },
-            1e9,
-          ],
-        },
+        lt("live." + stage, live.plan[stage]),
+        { $lte: [{ $add: ["$live.spent", amount] }, live.plan.budget] },
       ]
-    : [lt("aiTotal", "$aiCap")];
+    : evaluation
+      ? [
+          lt("buyerEvalV1." + stage, stage === "advanced" ? 5 : 20),
+          {
+            $lte: [
+              { $add: [{ $ifNull: ["$buyerEvalV1.amount", 0] }, amount] },
+              1e9,
+            ],
+          },
+        ]
+      : [lt("aiTotal", "$aiCap")];
   const result = await c.state.updateOne(
     {
       ...guard,
@@ -403,7 +470,14 @@ async function reserveQuota(
     },
     {
       $inc: { [cost]: amount, [n]: 1, ...counters },
-      ...(key ? { $set: { [slot]: true } } : {}),
+      ...(key
+        ? {
+            $set: {
+              [slot]: true,
+              ...(live ? { "live.pending": { key, stage } } : {}),
+            },
+          }
+        : {}),
     },
   );
   return result.modifiedCount ? cost : null;
@@ -414,12 +488,13 @@ export async function cleanup(c, days) {
   // Keep expired manual checks visible until the normal retention cutoff.
   await c.inventory.deleteMany({ validUntil: createdAt });
   await Promise.all(
-    ["jobs", "partners", "ai", "logs", "results", "reviews"].map((k) =>
-      c[k].deleteMany(
-        k === "reviews"
-          ? { $or: [{ createdAt }, { result: { $in: ids } }] }
-          : { createdAt },
-      ),
+    ["jobs", "partners", "ai", "logs", "results", "reviews", "liveRuns"].map(
+      (k) =>
+        c[k].deleteMany(
+          k === "reviews"
+            ? { $or: [{ createdAt }, { result: { $in: ids } }] }
+            : { createdAt },
+        ),
     ),
   );
   await c.state.updateOne(

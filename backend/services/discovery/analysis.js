@@ -47,6 +47,9 @@ export function safeUrl(value) {
       u.password ||
       u.port ||
       isIP(u.hostname) ||
+      /(^|\.)(instagram\.com|instagr\.am|ig\.me|telegram\.(org|me|dog|com)|t\.me|telegra\.ph)$/i.test(
+        u.hostname,
+      ) ||
       !/^([a-z0-9-]+\.)+[a-z]{2,}$/i.test(u.hostname) ||
       /\.(local|internal|localhost)$/.test(u.hostname) ||
       u.href.length > 1500
@@ -110,7 +113,11 @@ export function candidate(row, q, settings) {
     !settings.sources.includes(source)
   )
     return;
-  if (/private group|özel grup|closed group|группа закрыта/i.test(row.snippet))
+  if (
+    /private group|özel grup|closed group|группа закрыта|закрытая группа|группа частная|گروه خصوصی|مجموعة خاصة|members only|login required|gizli grup|kapalı grup/i.test(
+      [row.title, row.snippet].join(" "),
+    )
+  )
     return;
   const title = sanitize(row.title, 180),
     description = sanitize(row.snippet);

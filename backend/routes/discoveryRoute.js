@@ -1,4 +1,5 @@
 import express from "express";
+import { createLiveHandler } from "../services/discovery/live.js";
 import { timingSafeEqual, randomUUID } from "node:crypto";
 import { ObjectId } from "mongodb";
 import jwtCheck from "../config/authOConfig.js";
@@ -54,6 +55,7 @@ export function createDiscoveryRouter({
   jwt = jwtCheck,
   admin = requireAdminUser,
   connect = getMongoDb,
+  liveProviders,
 } = {}) {
   const router = express.Router();
   router.use((req, res, next) => {
@@ -98,6 +100,7 @@ export function createDiscoveryRouter({
     await limit(req.c, req.adminUser.id);
     next();
   });
+  router.post("/live/:action", createLiveHandler(liveProviders));
   router.get("/", async (req, res) => {
     const c = req.c;
     const state = await current(c);
@@ -247,7 +250,13 @@ export function createDiscoveryRouter({
         case "match": {
           const o = await c.results.findOne({ _id: validId(b.id) });
           check(o);
-          output = { matches: matches(o, await inventory(c)) };
+          output = {
+            matches: matches(
+              o,
+              await inventory(c),
+              !!o.liveId && b.internal === true,
+            ),
+          };
           break;
         }
         case "availability":

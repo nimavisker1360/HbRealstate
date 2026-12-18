@@ -1,5 +1,12 @@
 import { inventory, matches, optionKey } from "./matching.js";
-import { active, current, reserveAI, log } from "./store.js";
+import {
+  active,
+  current,
+  reserveAI,
+  liveGuard,
+  reserveLiveAI,
+  log,
+} from "./store.js";
 import { check, hash } from "./provider.js";
 import { candidate, filter } from "./analysis.js";
 import { payloadFor, parseOutput } from "./classification.js";
@@ -138,11 +145,13 @@ export async function analyze(
   cfg,
   send = complete,
   stage = "screening",
+  live,
 ) {
   cfg = resolveModels(cfg, s);
   const p = policy(s, cfg),
     model = modelFor(cfg, stage);
   if (
+    !!o.liveId !== !!live ||
     !enabled(cfg, p, stage) ||
     !eligible(o) ||
     !allowedSource(o, s) ||
@@ -165,9 +174,9 @@ export async function analyze(
   const options =
     stage === "advanced" && o.analysis ? matches(o, await inventory(c)) : [];
   const payload = payloadFor(o, cfg, stage, options);
-  const reserved = ceiling(cfg, stage),
+  const reserved = live?.reservation ?? ceiling(cfg, stage),
     createdAt = new Date();
-  const costKey = await reserveAI(
+  const costKey = await (live ? reserveLiveAI : reserveAI)(
     c,
     owner,
     s,
@@ -176,10 +185,12 @@ export async function analyze(
     stage,
     key,
     cfg,
+    live,
   );
   if (!costKey) return false;
   const { insertedId } = await c.ai.insertOne({
     result: o._id,
+    ...(live ? { liveId: live.id, attempt: key } : {}),
     model,
     stage,
     createdAt,
@@ -194,14 +205,24 @@ export async function analyze(
   let cost = reserved,
     reported = false;
   try {
-    check(await c.state.findOne(active(owner, new Date())), "Pilot halted");
+    check(
+      await c.state.findOne(
+        live ? liveGuard(owner, new Date(), live) : active(owner, new Date()),
+      ),
+      "Discovery halted",
+    );
     const res = await send(payload);
     verifyResponseModel(res, model);
     const tokens = usageFor(model, res.usage);
     cost = tokens.amount;
     await c.state.updateOne(
-      { _id: "pilot" },
-      { $inc: { [costKey]: cost - reserved } },
+      { _id: "pilot", ...(live ? { "live.id": live.id } : {}) },
+      {
+        $inc: {
+          [costKey]: cost - reserved,
+          ...(live ? { "live.spent": cost - reserved } : {}),
+        },
+      },
     );
     reported = true;
     await c.ai.updateOne(
@@ -209,7 +230,7 @@ export async function analyze(
       { $set: { ...tokens, reported, resolvedModel: res.model } },
     );
     check(cost <= reserved, "Unexpected request cost");
-    const { output, analysis } = parseOutput(responseText(res), stage);
+    const { output, analysis } = parseOutput(responseText(res), stage, !!live);
     const ranking = [];
     if (stage === "advanced") {
       for (const ref of output.suitableOptions) {
@@ -260,8 +281,11 @@ export async function analyze(
         { _id: "pilot", ["aiAttempts." + key]: true },
         {
           $set: { ["models." + stage]: info },
-          $unset: { ["aiAttempts." + key]: "" },
-          $inc: { [costKey]: -reserved },
+          ...(!live ? { $unset: { ["aiAttempts." + key]: "" } } : {}),
+          $inc: {
+            [costKey]: -reserved,
+            ...(live ? { "live.spent": -reserved } : {}),
+          },
         },
       );
       cost = 0;

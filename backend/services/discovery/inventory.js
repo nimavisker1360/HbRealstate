@@ -17,13 +17,32 @@ function currency(value) {
 }
 
 export function canonical(s) {
-  const key = normalize(s);
+  const key = normalize(s).replace(
+    / (?:mahallesi|mahalle|mah|mh|ilcesi|district)$/,
+    "",
+  );
   const aliases = {
     "turkey tr": "turkey",
     turkiye: "turkey",
     "turkiye tr": "turkey",
     "north cyprus": "northern cyprus",
     flat: "apartment",
+    "studio apartment": "apartment",
+    studio: "apartment",
+    rezidans: "residence",
+    "commercial property": "commercial",
+    "commercial real estate": "commercial",
+    квартира: "apartment",
+    آپارتمان: "apartment",
+    شقة: "apartment",
+    استانبول: "istanbul",
+    اسطنبول: "istanbul",
+    стамбул: "istanbul",
+    эсеньюрт: "esenyurt",
+    اسنیورت: "esenyurt",
+    "بیلیک دوزو": "beylikduzu",
+    бейликдюзю: "beylikduzu",
+    "باهچه شهیر": "bahcesehir",
     daire: "apartment",
     ofis: "office",
     ticari: "commercial",
@@ -65,6 +84,36 @@ function titlesFor(p, project, offer) {
   return { title, titles };
 }
 
+const districts = new Set(
+  "esenyurt beylikduzu basaksehir buyukcekmece avcilar kucukcekmece uskudar kadikoy sisli besiktas bakirkoy fatih".split(
+    " ",
+  ),
+);
+export function geography(a) {
+  let { city, district, neighborhood } = a;
+  if (
+    districts.has(canonical(city)) &&
+    (!district || canonical(district) === "istanbul")
+  ) {
+    district = city;
+    city = "İstanbul";
+  }
+  if (
+    canonical(district) === "istanbul" &&
+    (!city || canonical(city) === "istanbul")
+  ) {
+    city = "İstanbul";
+    district = null;
+  }
+  if (
+    ["koza", "akbati", "bahcesehir"].includes(canonical(district)) &&
+    !neighborhood
+  ) {
+    neighborhood = district;
+    district = null;
+  }
+  return { ...a, city, district, neighborhood };
+}
 function locationFor(p) {
   const a = p.addressDetails || {};
   const country = text(a.country, p.country);
@@ -83,7 +132,9 @@ function locationFor(p) {
     p.mahalle,
     parts.find((s) => /\b(?:mh|mah|mahallesi)\.?$/i.test(s)),
   );
-  const candidate = parts[0];
+  const candidate = parts.find(
+    (v) => v !== neighborhood && canonical(v) !== canonical(city),
+  );
   const district =
     direct ||
     (candidate &&
@@ -104,11 +155,23 @@ function locationFor(p) {
 
 // A unit code, marketing label or bedroom count is not a Turkish room layout.
 export function layout(value) {
-  const s = text(value);
+  const s = text(value)
+    ?.replace(/[۰-۹٠-٩]/g, (c) => String(c.charCodeAt(0) % 16))
+    .replace(/＋/g, "+")
+    .replace(/^(?:daire|квартира|شقة|آپارتمان|layout)\s*/iu, "");
   if (!s) return positive(value)?.toString() || null;
   const match = s.match(/^(\d+(?:[.,]\d+)?)\s*\+\s*(\d+)(?![\d.,+])/);
   if (match) return match[1].replace(",", ".") + "+" + match[2];
-  if (/^studio$/i.test(s)) return "Studio";
+  if (
+    /^(?:studio(?: apartment)?|studyo|студия|استوديو|استودیو)$/.test(
+      normalize(s),
+    )
+  )
+    return "1+0";
+  const explicit = normalize(s).match(
+    /^(\d+) (?:bedrooms?|oda|спальни|спальня|خواب|غرف) (?:and |ve |и |و )?(\d+) (?:living rooms?|salon|гостиная|پذیرایی|صالة)$/u,
+  );
+  if (explicit) return explicit[1] + "+" + explicit[2];
   return positive(s)?.toString() || null;
 }
 
@@ -251,7 +314,7 @@ export function inventoryRow(p, confirmation, now = new Date()) {
   const row = {
     id,
     ...titlesFor(p, project, offers[0]),
-    ...locationFor(p),
+    ...geography(locationFor(p)),
     image,
     url: id
       ? (project ? "/projects/" : "/listing/") + encodeURIComponent(id)

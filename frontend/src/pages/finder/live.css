@@ -1,0 +1,167 @@
+.lf .hb-live {
+  min-width: 0;
+}
+.hb-locations {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: 10px 0;
+}
+.lf .hb-locations button {
+  font-size: 12px;
+  background: #eff6fb;
+  color: #255881;
+  border: 0;
+  padding: 5px 9px;
+  border-radius: 20px;
+}
+.lf .hb-tabs {
+  margin: 18px 0;
+  gap: 6px;
+}
+.hb-live .lf-fields {
+  grid-template-columns: repeat(auto-fit, minmax(min(205px, 100%), 1fr));
+  gap: 4px 16px;
+}
+.hb-live .lf-fields label {
+  margin: 6px 0;
+}
+.hb-live label,
+.hb-live select,
+.hb-live input {
+  max-width: 100%;
+}
+.hb-live .lf-box > h3:first-child,
+.hb-live .lf-top h3 {
+  margin: 0 0 8px;
+}
+.hb-live .hb-query {
+  padding: 12px 0;
+  border-top: 1px solid var(--line);
+}
+.hb-query div {
+  margin-top: 7px;
+  line-height: 1.7;
+}
+.hb-query .lf-check {
+  display: inline-flex;
+  margin: 0 12px 0 0;
+}
+.hb-numbers,
+.hb-facts {
+  display: grid;
+  gap: 10px;
+  grid-template-columns: repeat(auto-fit, minmax(min(145px, 100%), 1fr));
+  margin: 12px 0;
+}
+.hb-numbers div {
+  background: #f1f6fc;
+  border-radius: 10px;
+  padding: 10px 12px;
+}
+.hb-numbers dd {
+  font-size: 18px;
+  color: #16477c;
+}
+.hb-progress {
+  border-left: 4px solid #158878;
+}
+.hb-id {
+  font: 11px/1.4 monospace;
+  color: #546983;
+  margin: 12px 0;
+}
+.hb-translations,
+.hb-cards {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(460px, 100%), 1fr));
+  gap: 15px;
+}
+.hb-translations {
+  grid-template-columns: repeat(auto-fit, minmax(min(195px, 100%), 1fr));
+  margin-top: 12px;
+  padding: 12px;
+  background: #f4f8fc;
+  border-radius: 10px;
+}
+.hb-translations p {
+  margin: 4px 0;
+}
+.hb-cards article {
+  margin: 0;
+  display: flex;
+  flex-direction: column;
+}
+.hb-cards article > .lf-row:last-child {
+  margin-top: auto;
+  padding-top: 12px;
+  border-top: 1px solid var(--line);
+}
+.hb-priority {
+  background: #edf1f6;
+  color: #395573;
+  border-radius: 8px;
+  padding: 5px 10px;
+  font-size: 12px;
+}
+.hb-priority.HOT {
+  background: #fee5df;
+  color: #a3371b;
+}
+.hb-priority.WARM {
+  background: #fff2d6;
+  color: #905300;
+}
+.hb-priority.REVIEW {
+  background: #dbeaff;
+  color: #1d57a3;
+}
+.hb-live textarea {
+  width: 100%;
+  padding: 10px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+}
+.lf .hb-live button,
+.hb-live.lf button,
+.lf nav button {
+  white-space: normal;
+}
+.hb-live th button {
+  text-align: left;
+}
+.hb-live td:first-child {
+  min-width: 220px;
+}
+@media (max-width: 920px) {
+  .lf nav button {
+    flex: none;
+    white-space: nowrap;
+  }
+}
+@media (max-width: 540px) {
+  .hb-numbers,
+  .hb-facts {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .hb-live .lf-fields {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 4px 10px;
+  }
+  .hb-live .lf-fields label {
+    display: flex;
+    flex-direction: column;
+    justify-content: space-between;
+  }
+  .lf .hb-live .lf-row button {
+    flex: 1 1 120px;
+  }
+  .hb-live .lf-fields select,
+  .hb-live .lf-fields input:not([type="checkbox"]) {
+    padding: 8px 5px;
+    width: 100%;
+  }
+  .hb-live .lf-row label {
+    width: 100%;
+  }
+}

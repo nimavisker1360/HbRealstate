@@ -1,6 +1,6 @@
 import { dayKey, DAY, config } from "./provider.js";
 import { evaluate } from "./analysis.js";
-import { current, statusOf } from "./store.js";
+import { current, statusOf, cappedAllocation } from "./store.js";
 import { inventory, matches } from "./matching.js";
 import { regions, markets, sectors } from "./templates.js";
 import { priced, allowedSource, attemptKey } from "./ai.js";
@@ -73,7 +73,11 @@ export async function dashboard(c) {
     current(c),
     c.queries.find().sort({ position: 1, _id: 1 }).toArray(),
     ...["jobs", "results", "reviews"].map((k) =>
-      c[k].find().sort({ createdAt: -1 }).toArray(),
+      // Live records have their own run selector. Keep the legacy Vercel response bounded.
+      c[k]
+        .find(k === "reviews" ? {} : { liveId: null })
+        .sort({ createdAt: -1 })
+        .toArray(),
     ),
     inventory(c),
     ...["partners", "ai", "logs"].map((k) =>
@@ -91,7 +95,11 @@ export async function dashboard(c) {
   const daysLeft = s.end
     ? Math.max(0, Math.ceil((s.end - Date.now()) / DAY))
     : null;
-  const settings = { ...s.settings, ...policy(s.settings, cfg) };
+  const settings = {
+    ...s.settings,
+    allocation: cappedAllocation(cfg, s.settings.allocation),
+    ...policy(s.settings, cfg),
+  };
   const monthlyCost = (s.cost?.[month] || 0) / 1e9;
   const remaining = Math.max(0, settings.budget - monthlyCost);
   const models = modelUsage(s, cfg, settings, ai, day, remaining);
@@ -100,7 +108,8 @@ export async function dashboard(c) {
     const stage = nextStage(o, settings);
     const permitted = eligible(o) && allowedSource(o, settings);
     const tried = (k) => !!s.aiAttempts?.[attemptKey(o, k, modelFor(cfg, k))];
-    const queued = stage && permitted && !tried(stage) ? stage : null;
+    const queued =
+      !o.liveId && stage && permitted && !tried(stage) ? stage : null;
     // Keep uncertain cases visible to people even when advanced analysis is
     // disabled, exhausted, unavailable or failed. Preserve future retry eligibility.
     const manualReview =
@@ -136,7 +145,7 @@ export async function dashboard(c) {
           .filter((r) => r.result === o._id)
           .reduce((sum, r) => sum + r.amount, 0) / 1e9,
       queue: queued,
-      canAdvance: permitted && !tried("advanced"),
+      canAdvance: !o.liveId && permitted && !tried("advanced"),
       ranking: priority(o),
       matchCount: matches(o, properties).length,
     };

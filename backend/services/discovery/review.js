@@ -115,7 +115,9 @@ export async function review(c, id, body, actor) {
         check(
           typeof body.publishedAt === "string" &&
             /^\d{4}-\d\d-\d\d$/.test(body.publishedAt) &&
-            Date.parse(body.publishedAt) <= Date.now(),
+            Date.parse(body.publishedAt) <= Date.now() &&
+            new Date(body.publishedAt).toISOString().slice(0, 10) ===
+              body.publishedAt,
         );
         patch.publishedAt = new Date(body.publishedAt);
       }
@@ -156,14 +158,16 @@ export async function review(c, id, body, actor) {
       };
       const lead = {
         _id,
-        message: o.title + " " + o.description,
+        message: o.liveId
+          ? "HB Discovery " + id
+          : o.title + " " + o.description,
         lead_source: "hb_discovery",
         lead_status: "new",
         read: false,
         createdAt: event.createdAt,
         submitted_at: event.createdAt,
         preferred_language: o.language,
-        source_page: o.url,
+        ...(!o.liveId ? { source_page: o.url } : {}),
         assigned_agent: o.consultant,
         consultantId: o.consultantId,
         consultantName: o.consultant,

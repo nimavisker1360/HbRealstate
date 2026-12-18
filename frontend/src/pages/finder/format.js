@@ -1,4 +1,5 @@
 import { useTranslation } from "react-i18next";
+import { liveLabels } from "./liveLabels";
 export const navigation = [
   "Overview",
   "Buyer Discovery",
@@ -459,6 +460,7 @@ export function useLabels() {
   return (key) =>
     t("finder." + key, {
       defaultValue:
+        liveLabels[key]?.[["tr", "ru"].indexOf(lang)] ||
         dictionary[lang]?.[keys.indexOf(key)] ||
         names[key]?.[["tr", "ru"].indexOf(lang)] ||
         english[key] ||

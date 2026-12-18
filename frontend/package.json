@@ -5,6 +5,8 @@
   "type": "module",
   "scripts": {
     "dev": "vite",
+    "test": "tsx --test tests/hybrid.test.jsx tests/live.test.jsx",
+    "test:live-browser": "node tests/live.browser.mjs",
     "sitemap": "tsx scripts/generate-sitemap.ts",
     "prerender": "node scripts/prerender.js",
     "prebuild": "npm run sitemap",

@@ -7,7 +7,7 @@
   "type": "module",
   "main": "index.js",
   "scripts": {
-    "test": "node --test tests/discovery.test.js tests/hybrid.test.js tests/evaluation.test.js",
+    "test": "node --test tests/discovery.test.js tests/hybrid.test.js tests/evaluation.test.js tests/live.test.js",
     "evaluate:buyers": "node scripts/evaluateBuyers.js",
     "start": "nodemon index.js",
     "postinstall": "prisma generate",
